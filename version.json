@@ -1,6 +1,6 @@
 {
-  "version": "1.0.27",
-  "buildNumber": 28,
+  "version": "1.0.28",
+  "buildNumber": 29,
   "apkUrl": "https://github.com/bdewev18-droid/Gallerie/releases/latest/download/app-release.apk",
-  "releaseNotes": "v1.0.14 : Thème Vacances Soleil & Lagon, drapeaux sur la carte, double-tap zoom + swipe photo plein écran, pré-homepage et correction mise à jour APK."
+  "releaseNotes": "v1.0.28 : Carte satellite par défaut, barre de filtres compacte sur 2 lignes, suppression de pays depuis la popin et badges pays/merveille sur la liste des albums."
 }

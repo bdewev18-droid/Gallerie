@@ -10,8 +10,8 @@ import 'services/cloud_sync_service.dart';
 import 'widgets/world_map_tab.dart';
 import 'widgets/world_wonders.dart';
 
-const int appBuildNumber = 28;
-const String appVersionLabel = "1.0.27";
+const int appBuildNumber = 29;
+const String appVersionLabel = "1.0.28";
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -292,6 +292,7 @@ class _HomeScreenState extends State<HomeScreen> {
   final Set<String> _customAlbumIds = {};
   final Set<String> _deletedAlbumIds = {};
   final Map<String, String> _albumCountryIsoById = {};
+  Map<String, WonderUserState> _wonderStates = {};
 
   static const String _kPhotosWrapperId = '6cda9b888a514233bc7edbe3753a3c4a';
   static const String _kYearsRootId = '11335cb33a134da79410f393dc77c9b2';
@@ -323,7 +324,14 @@ class _HomeScreenState extends State<HomeScreen> {
       }
     });
     _loadCatalog();
+    _loadWonderStates();
     _checkLaunchUpdate();
+  }
+
+  Future<void> _loadWonderStates() async {
+    final loaded = await WondersStorage.load();
+    if (!mounted) return;
+    setState(() => _wonderStates = loaded);
   }
 
   Future<void> _checkLaunchUpdate() async {
@@ -2635,6 +2643,8 @@ class _HomeScreenState extends State<HomeScreen> {
       totalVideos: totalV,
       isVideoMode: videosOnly,
       onAddCountryFolder: () => _showCreateAlbumDialog(defaultParentId: _kPaysFolderId),
+      onDeleteCountry: _confirmDeleteCountryFromMap,
+      onWonderStatesChanged: _loadWonderStates,
       onOpenAlbum: (albumId) {
         final node = _nodesById[albumId];
         if (node != null) {
@@ -2932,6 +2942,20 @@ class _HomeScreenState extends State<HomeScreen> {
                     final unitLabel = isVideoMode ? 'vidéos' : 'photos';
                     final coverPhoto = _getCoverPhotoForNode(node, isVideoMode: isVideoMode);
                     final coverThumb = coverPhoto?.thumbnailUrl;
+                    final assignedIso = _albumCountryIsoById[node.id];
+                    final assignedCountry = (assignedIso != null && assignedIso.isNotEmpty)
+                        ? kWorldCountries.cast<WorldCountryMeta?>().firstWhere(
+                              (c) => c!.iso3 == assignedIso,
+                              orElse: () => null,
+                            )
+                        : null;
+                    final assignedWonder = kWorldWonders.cast<WorldWonder?>().firstWhere(
+                          (w) => _wonderStates[w!.id]?.assignedAlbumId == node.id,
+                          orElse: () => null,
+                        );
+                    final subtitleText =
+                        "${node.isFolder ? '${children.length} sous-dossiers/albums • $displayTotal $unitLabel' : '$displayDirect $unitLabel'}"
+                        "${node.createdByName != null && node.createdByName!.isNotEmpty ? ' • par ${node.createdByName}' : ''}";
 
                     return ListTile(
                       leading: Stack(
@@ -2979,11 +3003,61 @@ class _HomeScreenState extends State<HomeScreen> {
                           fontWeight: node.isFolder ? FontWeight.bold : FontWeight.w500,
                         ),
                       ),
-                      subtitle: Text(
-                        "${node.isFolder ? '${children.length} sous-dossiers/albums • $displayTotal $unitLabel' : '$displayDirect $unitLabel'}"
-                        "${node.createdByName != null && node.createdByName!.isNotEmpty ? ' • par ${node.createdByName}' : ''}",
-                        style: const TextStyle(fontSize: 11, color: Color(0xFF64748B)),
-                      ),
+                      subtitle: (assignedCountry == null && assignedWonder == null)
+                          ? Text(
+                              subtitleText,
+                              style: const TextStyle(fontSize: 11, color: Color(0xFF64748B)),
+                            )
+                          : Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  subtitleText,
+                                  style: const TextStyle(fontSize: 11, color: Color(0xFF64748B)),
+                                ),
+                                const SizedBox(height: 4),
+                                Wrap(
+                                  spacing: 6,
+                                  runSpacing: 4,
+                                  children: [
+                                    if (assignedCountry != null)
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xFF0EA5E9).withOpacity(0.10),
+                                          borderRadius: BorderRadius.circular(12),
+                                          border: Border.all(color: const Color(0xFF0EA5E9).withOpacity(0.30)),
+                                        ),
+                                        child: Text(
+                                          '${assignedCountry.flag} ${assignedCountry.nameFr}',
+                                          style: const TextStyle(
+                                            fontSize: 10.5,
+                                            fontWeight: FontWeight.w600,
+                                            color: Color(0xFF0369A1),
+                                          ),
+                                        ),
+                                      ),
+                                    if (assignedWonder != null)
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xFFD97706).withOpacity(0.12),
+                                          borderRadius: BorderRadius.circular(12),
+                                          border: Border.all(color: const Color(0xFFD97706).withOpacity(0.32)),
+                                        ),
+                                        child: Text(
+                                          '🏛️ ${assignedWonder.name}',
+                                          style: const TextStyle(
+                                            fontSize: 10.5,
+                                            fontWeight: FontWeight.w600,
+                                            color: Color(0xFFB45309),
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ],
+                            ),
                       trailing: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
@@ -3497,6 +3571,142 @@ class _HomeScreenState extends State<HomeScreen> {
               );
             },
             child: const Text("Enregistrer"),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _confirmDeleteCountryFromMap(CountryVisitStats stats) async {
+    final iso = stats.meta.iso3;
+    final paysChildren = (_childrenByParent[_kPaysFolderId] ?? const <AlbumNode>[])
+        .where((child) => matchCountryMeta(child.name)?.iso3 == iso)
+        .toList();
+    final assignedAlbumIds = _albumCountryIsoById.entries
+        .where((e) => e.value == iso)
+        .map((e) => e.key)
+        .toList();
+
+    if (paysChildren.isEmpty && assignedAlbumIds.isEmpty) {
+      await showDialog<void>(
+        context: context,
+        builder: (dialogCtx) => AlertDialog(
+          backgroundColor: const Color(0xFFFFFFFF),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: const BorderSide(color: Color(0xFFEBDDC6)),
+          ),
+          title: Text(
+            '${stats.meta.flag} ${stats.meta.nameFr}',
+            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Color(0xFF1E293B)),
+          ),
+          content: const Text(
+            'Ce pays apparaît automatiquement grâce aux coordonnées GPS des photos ou par défaut sur les albums Années (France). Aucun dossier pays manuel n\'est à supprimer.',
+            style: TextStyle(fontSize: 12.5, color: Color(0xFF475569)),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogCtx).pop(),
+              child: const Text('Fermer', style: TextStyle(color: Color(0xFF64748B))),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        backgroundColor: const Color(0xFFFFFFFF),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: const BorderSide(color: Color(0xFFEBDDC6)),
+        ),
+        title: Text(
+          'Supprimer ${stats.meta.flag} ${stats.meta.nameFr} de la carte ?',
+          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Color(0xFF1E293B)),
+        ),
+        content: Text(
+          [
+            if (paysChildren.isNotEmpty)
+              '• Le dossier "${paysChildren.map((c) => c.name).join('", "')}" sera supprimé de "02 - Pays".',
+            if (assignedAlbumIds.isNotEmpty)
+              '• Le lien vers ce pays sera retiré de ${assignedAlbumIds.length} album(s).',
+            'Les photos restent conservées dans la Galerie.',
+          ].join('\n'),
+          style: const TextStyle(fontSize: 12.5, color: Color(0xFF475569)),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(),
+            child: const Text('Annuler', style: TextStyle(color: Color(0xFF64748B))),
+          ),
+          ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFEF4444),
+              foregroundColor: Colors.white,
+            ),
+            icon: const Icon(Icons.delete_outline, size: 18),
+            label: const Text('Supprimer'),
+            onPressed: () async {
+              Navigator.of(dialogCtx).pop();
+              final allDeleteIds = <String>{};
+              for (final child in paysChildren) {
+                allDeleteIds.addAll(_getAllDescendantAlbumIds(child.id));
+              }
+              final nodesToDelete = allDeleteIds
+                  .map((id) => _nodesById[id])
+                  .whereType<AlbumNode>()
+                  .toList();
+
+              setState(() {
+                for (final id in allDeleteIds) {
+                  _deletedAlbumIds.add(id);
+                  _nodesById.remove(id);
+                }
+                for (final aId in assignedAlbumIds) {
+                  _albumCountryIsoById.remove(aId);
+                }
+                _navHistory.removeWhere((n) => allDeleteIds.contains(n.id));
+                _yearsNavHistory.removeWhere((n) => allDeleteIds.contains(n.id));
+                _recalculateAlbumCounts();
+              });
+
+              bool allOk = true;
+              for (final target in nodesToDelete) {
+                final ok = await CloudSyncService.createCustomAlbum(
+                  id: target.id,
+                  name: target.name,
+                  parentId: target.parentId,
+                  isFolder: target.isFolder,
+                  isDeleted: true,
+                );
+                if (!ok) allOk = false;
+              }
+              for (final aId in assignedAlbumIds) {
+                final ok = await CloudSyncService.createCustomAlbum(
+                  id: '__country__$aId',
+                  name: '',
+                  parentId: _kCountryMetaParentId,
+                  isFolder: false,
+                  isDeleted: true,
+                );
+                if (!ok) allOk = false;
+              }
+              if (!mounted) return;
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  backgroundColor: const Color(0xFF1E293B),
+                  content: Text(
+                    allOk
+                        ? '✔ ${stats.meta.flag} ${stats.meta.nameFr} supprimé de la carte.'
+                        : '⚠ Supprimé localement (synchro cloud en attente).',
+                    style: const TextStyle(color: Colors.white, fontSize: 12),
+                  ),
+                ),
+              );
+            },
           ),
         ],
       ),

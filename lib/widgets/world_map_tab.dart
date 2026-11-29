@@ -282,6 +282,8 @@ class WorldMapTab extends StatefulWidget {
   final VoidCallback onAddCountryFolder;
   final void Function(String albumId) onOpenAlbum;
   final void Function(CountryVisitStats stats) onOpenCountryMedia;
+  final void Function(CountryVisitStats stats)? onDeleteCountry;
+  final VoidCallback? onWonderStatesChanged;
 
   const WorldMapTab({
     super.key,
@@ -298,6 +300,8 @@ class WorldMapTab extends StatefulWidget {
     required this.onAddCountryFolder,
     required this.onOpenAlbum,
     required this.onOpenCountryMedia,
+    this.onDeleteCountry,
+    this.onWonderStatesChanged,
   });
 
   @override
@@ -314,7 +318,7 @@ class _WorldMapTabState extends State<WorldMapTab> {
   List<TravelJournalEntry> _journalEntries = [];
   String? _highlightedIso;
   bool _showListMode = false;
-  bool _isSatellite = false;
+  bool _isSatellite = true;
   final bool _showRoutes = false;
 
   @override
@@ -489,7 +493,9 @@ class _WorldMapTabState extends State<WorldMapTab> {
 
     void handleUpdate(WonderUserState nextState) {
       setState(() => _wonderStates[eval.wonder.id] = nextState);
-      WondersStorage.save(_wonderStates);
+      WondersStorage.save(_wonderStates).then((_) {
+        widget.onWonderStatesChanged?.call();
+      });
     }
 
     if (isCompact) {
@@ -727,6 +733,12 @@ class _WorldMapTabState extends State<WorldMapTab> {
               Navigator.of(ctx).pop();
               widget.onOpenCountryMedia(stats);
             },
+            onDeleteCountry: widget.onDeleteCountry == null
+                ? null
+                : () {
+                    Navigator.of(ctx).pop();
+                    widget.onDeleteCountry!(stats);
+                  },
             onClose: () => Navigator.of(ctx).pop(),
           ),
         ),
@@ -770,6 +782,12 @@ class _WorldMapTabState extends State<WorldMapTab> {
                 Navigator.of(ctx).pop();
                 widget.onOpenCountryMedia(stats);
               },
+              onDeleteCountry: widget.onDeleteCountry == null
+                  ? null
+                  : () {
+                      Navigator.of(ctx).pop();
+                      widget.onDeleteCountry!(stats);
+                    },
               onClose: () => Navigator.of(ctx).pop(),
             ),
           ),
@@ -785,7 +803,6 @@ class _WorldMapTabState extends State<WorldMapTab> {
     };
     final allWonders = _evaluateWonders();
     final visitedWondersCount = allWonders.where((e) => e.isVisited).length;
-    final wondersPct = (visitedWondersCount / kWorldWonders.length * 100).round();
     final filteredWonders = switch (_wonderFilter) {
       'modern' => allWonders.where((e) => e.wonder.category == WonderCategory.modern).toList(),
       'ancient' => allWonders.where((e) => e.wonder.category == WonderCategory.ancient).toList(),
@@ -797,7 +814,7 @@ class _WorldMapTabState extends State<WorldMapTab> {
     return Column(
       children: [
         Container(
-          padding: EdgeInsets.fromLTRB(isCompact ? 12 : 20, 10, isCompact ? 12 : 20, 8),
+          padding: EdgeInsets.fromLTRB(isCompact ? 10 : 20, 8, isCompact ? 10 : 20, 8),
           decoration: const BoxDecoration(
             color: Color(0xFFFFF7E8),
             border: Border(bottom: BorderSide(color: Color(0xFFF1E6D2))),
@@ -808,58 +825,51 @@ class _WorldMapTabState extends State<WorldMapTab> {
               Row(
                 children: [
                   Expanded(
-                    child: Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        _summaryPill(
-                          Icons.public_rounded,
-                          '${widget.visitedCountries.length} pays',
-                          const Color(0xFFF97316),
-                        ),
-                        InkWell(
-                          borderRadius: BorderRadius.circular(20),
-                          onTap: () => setState(() {
-                            _wonderFilter = _wonderFilter == 'none' ? 'all' : 'none';
-                          }),
-                          child: _summaryPill(
-                            Icons.account_balance_rounded,
-                            '$visitedWondersCount/14 Merveilles ($wondersPct%)',
-                            const Color(0xFFD97706),
-                          ),
-                        ),
-                        InkWell(
-                          borderRadius: BorderRadius.circular(20),
-                          onTap: _openJournalTimeline,
-                          child: _summaryPill(
-                            Icons.menu_book_rounded,
-                            '${_journalEntries.length} récit${_journalEntries.length > 1 ? 's' : ''}',
-                            const Color(0xFF0E7490),
-                          ),
-                        ),
-                        if (widget.geoPhotos.isNotEmpty)
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
                           _summaryPill(
-                            Icons.gps_fixed_rounded,
-                            '${widget.geoPhotos.length} GPS',
-                            const Color(0xFF10B981),
+                            Icons.public_rounded,
+                            '${widget.visitedCountries.length} pays',
+                            const Color(0xFFF97316),
                           ),
-                        if (!widget.isVideoMode)
-                          _summaryPill(
-                            Icons.photo_outlined,
-                            '${widget.totalPhotos}',
-                            const Color(0xFF0284C7),
+                          const SizedBox(width: 6),
+                          InkWell(
+                            borderRadius: BorderRadius.circular(20),
+                            onTap: _openJournalTimeline,
+                            child: _summaryPill(
+                              Icons.menu_book_rounded,
+                              '${_journalEntries.length} récit${_journalEntries.length > 1 ? 's' : ''}',
+                              const Color(0xFF0E7490),
+                            ),
                           ),
-                        if (widget.isVideoMode)
-                          _summaryPill(
-                            Icons.videocam_outlined,
-                            '${widget.totalVideos}',
-                            const Color(0xFF8B5CF6),
-                          ),
-                      ],
+                          const SizedBox(width: 6),
+                          if (!widget.isVideoMode)
+                            _summaryPill(
+                              Icons.photo_outlined,
+                              '${widget.totalPhotos}',
+                              const Color(0xFF0284C7),
+                            ),
+                          if (widget.isVideoMode)
+                            _summaryPill(
+                              Icons.videocam_outlined,
+                              '${widget.totalVideos}',
+                              const Color(0xFF8B5CF6),
+                            ),
+                          if (widget.geoPhotos.isNotEmpty) ...[
+                            const SizedBox(width: 6),
+                            _summaryPill(
+                              Icons.gps_fixed_rounded,
+                              '${widget.geoPhotos.length} GPS',
+                              const Color(0xFF10B981),
+                            ),
+                          ],
+                        ],
+                      ),
                     ),
                   ),
-                  const SizedBox(width: 8),
+                  const SizedBox(width: 6),
                   Tooltip(
                     message: _showListMode ? 'Afficher la carte' : 'Afficher la liste',
                     child: InkWell(
@@ -976,7 +986,7 @@ class _WorldMapTabState extends State<WorldMapTab> {
 
   Widget _summaryPill(IconData icon, String label, Color color) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
       decoration: BoxDecoration(
         color: color.withOpacity(0.12),
         borderRadius: BorderRadius.circular(20),
@@ -985,11 +995,11 @@ class _WorldMapTabState extends State<WorldMapTab> {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, size: 13.5, color: color),
-          const SizedBox(width: 5),
+          Icon(icon, size: 13, color: color),
+          const SizedBox(width: 4),
           Text(
             label,
-            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: color),
+            style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: color),
           ),
         ],
       ),
@@ -1584,6 +1594,7 @@ class _CountryDetailSheet extends StatefulWidget {
   final ScrollController scrollController;
   final void Function(String albumId) onOpenAlbum;
   final VoidCallback onOpenCountryMedia;
+  final VoidCallback? onDeleteCountry;
   final VoidCallback onClose;
 
   const _CountryDetailSheet({
@@ -1593,6 +1604,7 @@ class _CountryDetailSheet extends StatefulWidget {
     required this.scrollController,
     required this.onOpenAlbum,
     required this.onOpenCountryMedia,
+    this.onDeleteCountry,
     required this.onClose,
   });
 
@@ -1673,6 +1685,12 @@ class _CountryDetailSheetState extends State<_CountryDetailSheet> {
                   ],
                 ),
               ),
+              if (widget.onDeleteCountry != null)
+                IconButton(
+                  onPressed: widget.onDeleteCountry,
+                  tooltip: 'Supprimer ce pays de la carte',
+                  icon: const Icon(Icons.delete_outline_rounded, color: Color(0xFFEF4444)),
+                ),
               IconButton(
                 onPressed: widget.onClose,
                 icon: const Icon(Icons.close, color: Color(0xFF64748B)),
