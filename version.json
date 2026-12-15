@@ -1,6 +1,6 @@
 {
-  "version": "1.0.28",
-  "buildNumber": 29,
+  "version": "1.0.29",
+  "buildNumber": 30,
   "apkUrl": "https://github.com/bdewev18-droid/Gallerie/releases/latest/download/app-release.apk",
-  "releaseNotes": "v1.0.28 : Carte satellite par défaut, barre de filtres compacte sur 2 lignes, suppression de pays depuis la popin et badges pays/merveille sur la liste des albums."
+  "releaseNotes": "v1.0.29 : Bouton de copie directe de l'URL Light de l'image dans la popin de prévisualisation de la galerie."
 }

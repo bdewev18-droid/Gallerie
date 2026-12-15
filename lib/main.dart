@@ -10,8 +10,8 @@ import 'services/cloud_sync_service.dart';
 import 'widgets/world_map_tab.dart';
 import 'widgets/world_wonders.dart';
 
-const int appBuildNumber = 29;
-const String appVersionLabel = "1.0.28";
+const int appBuildNumber = 30;
+const String appVersionLabel = "1.0.29";
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -5335,6 +5335,33 @@ class _PhotoGridBodyState extends State<PhotoGridBody> {
     );
   }
 
+  Future<void> _copyImageUrl(BuildContext context, String url) async {
+    await Clipboard.setData(ClipboardData(text: url));
+    if (!context.mounted) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    messenger?.hideCurrentSnackBar();
+    messenger?.showSnackBar(
+      const SnackBar(
+        backgroundColor: Color(0xFF1E293B),
+        behavior: SnackBarBehavior.floating,
+        duration: Duration(seconds: 2),
+        content: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.check_circle_outline, color: Color(0xFF4ADE80), size: 18),
+            SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                "URL de l'image copiée dans le presse-papiers",
+                style: TextStyle(color: Colors.white),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _launchDriveUrl(BuildContext context, String url) async {
     try {
       final uri = Uri.parse(url);
@@ -5484,6 +5511,7 @@ class _PhotoGridBodyState extends State<PhotoGridBody> {
         .toList();
     final sizeMo = (photo.fileSize / (1024 * 1024)).toStringAsFixed(1);
     final fileViewUrl = photo.getDriveViewUrl(widget.gdriveUrl);
+    var copiedLightUrl = false;
 
     if (isWide) {
       showDialog(
@@ -5746,6 +5774,38 @@ class _PhotoGridBodyState extends State<PhotoGridBody> {
                             icon: const Icon(Icons.photo_size_select_large_rounded, size: 17),
                             label: const Text("Télécharger Light", style: TextStyle(fontSize: 12.5)),
                             onPressed: () => _launchDriveUrl(dialogCtx, photo.largePreviewUrl!),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Tooltip(
+                          message: "Copier l'URL de l'image (Light)",
+                          child: OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: copiedLightUrl ? const Color(0xFF10B981) : const Color(0xFF0EA5E9),
+                              side: BorderSide(
+                                color: copiedLightUrl ? const Color(0xFF10B981) : const Color(0xFF0EA5E9),
+                              ),
+                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
+                            icon: Icon(
+                              copiedLightUrl ? Icons.check_rounded : Icons.copy_rounded,
+                              size: 16,
+                            ),
+                            label: Text(
+                              copiedLightUrl ? "Copié !" : "Copier",
+                              style: const TextStyle(fontSize: 12.5),
+                            ),
+                            onPressed: () async {
+                              await _copyImageUrl(dialogCtx, photo.largePreviewUrl!);
+                              if (!dialogCtx.mounted) return;
+                              setInnerState(() => copiedLightUrl = true);
+                              Future<void>.delayed(const Duration(seconds: 2), () {
+                                if (dialogCtx.mounted) {
+                                  setInnerState(() => copiedLightUrl = false);
+                                }
+                              });
+                            },
                           ),
                         ),
                         const SizedBox(width: 8),
@@ -6032,6 +6092,35 @@ class _PhotoGridBodyState extends State<PhotoGridBody> {
                           icon: const Icon(Icons.photo_size_select_large_rounded, size: 16),
                           label: const Text("Télécharger Light", style: TextStyle(fontSize: 12)),
                           onPressed: () => _launchDriveUrl(sheetCtx, photo.largePreviewUrl!),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Tooltip(
+                        message: "Copier l'URL de l'image (Light)",
+                        child: OutlinedButton(
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: copiedLightUrl ? const Color(0xFF10B981) : const Color(0xFF0EA5E9),
+                            side: BorderSide(
+                              color: copiedLightUrl ? const Color(0xFF10B981) : const Color(0xFF0EA5E9),
+                            ),
+                            minimumSize: const Size(44, 42),
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          ),
+                          onPressed: () async {
+                            await _copyImageUrl(sheetCtx, photo.largePreviewUrl!);
+                            if (!sheetCtx.mounted) return;
+                            setSheetState(() => copiedLightUrl = true);
+                            Future<void>.delayed(const Duration(seconds: 2), () {
+                              if (sheetCtx.mounted) {
+                                setSheetState(() => copiedLightUrl = false);
+                              }
+                            });
+                          },
+                          child: Icon(
+                            copiedLightUrl ? Icons.check_rounded : Icons.copy_rounded,
+                            size: 17,
+                          ),
                         ),
                       ),
                       const SizedBox(width: 8),
