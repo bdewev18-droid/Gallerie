@@ -1,6 +1,6 @@
 {
-  "version": "1.0.30",
-  "buildNumber": 31,
+  "version": "1.0.31",
+  "buildNumber": 32,
   "apkUrl": "https://github.com/bdewev18-droid/Gallerie/releases/latest/download/app-release.apk",
-  "releaseNotes": "v1.0.30 : Partage d'albums et photos (profils Viewer, groupes, Admins, WhatsApp/lien, HP Viewer) + barre de progression et affichage en direct lors de l'upload dans un album."
+  "releaseNotes": "v1.0.31 : Grande bannière de couverture pro en haut des albums (Admins & Viewers), tri par date / alphabétique / ordre personnalisé (drag-and-drop PC & mobile) et correctif synchro Supabase sur sessions expirées."
 }

@@ -386,11 +386,17 @@ class CloudSyncService {
     }
   }
 
+  static Map<String, String> get _anonHeaders => const {
+        'apikey': supabasePublishableKey,
+        'Authorization': 'Bearer $supabasePublishableKey',
+        'Content-Type': 'application/json',
+      };
+
   static Map<String, String> get _headers {
     String bearer = supabasePublishableKey;
     if (_initialized) {
       final session = Supabase.instance.client.auth.currentSession;
-      if (session != null && session.accessToken.isNotEmpty) {
+      if (session != null && session.accessToken.isNotEmpty && !session.isExpired) {
         bearer = session.accessToken;
       }
     }
@@ -426,12 +432,22 @@ class CloudSyncService {
       final overridesUri = Uri.parse('$supabaseUrl/rest/v1/photo_overrides?select=*');
       final likesUri = Uri.parse('$supabaseUrl/rest/v1/photo_likes?select=*&order=created_at.asc');
 
-      final results = await Future.wait([
-        http.get(albumsUri, headers: _headers).timeout(const Duration(seconds: 6)),
-        http.get(photosUri, headers: _headers).timeout(const Duration(seconds: 6)),
-        http.get(overridesUri, headers: _headers).timeout(const Duration(seconds: 6)),
-        http.get(likesUri, headers: _headers).timeout(const Duration(seconds: 6)),
+      var results = await Future.wait([
+        http.get(albumsUri, headers: _headers).timeout(const Duration(seconds: 12)),
+        http.get(photosUri, headers: _headers).timeout(const Duration(seconds: 12)),
+        http.get(overridesUri, headers: _headers).timeout(const Duration(seconds: 12)),
+        http.get(likesUri, headers: _headers).timeout(const Duration(seconds: 12)),
       ]);
+
+      // Si le JWT de session était expiré (401), retenter automatiquement avec la clé publishable
+      if (results[0].statusCode == 401) {
+        results = await Future.wait([
+          http.get(albumsUri, headers: _anonHeaders).timeout(const Duration(seconds: 12)),
+          http.get(photosUri, headers: _anonHeaders).timeout(const Duration(seconds: 12)),
+          http.get(overridesUri, headers: _anonHeaders).timeout(const Duration(seconds: 12)),
+          http.get(likesUri, headers: _anonHeaders).timeout(const Duration(seconds: 12)),
+        ]);
+      }
 
       if (results[0].statusCode == 404 || results[0].statusCode == 401) {
         return const CloudDeltaState(
@@ -515,7 +531,7 @@ class CloudSyncService {
         payload['created_by_name'] = _currentAuth.shortLabel;
       }
 
-      final response = await http
+      var response = await http
           .post(
             uri,
             headers: {
@@ -524,7 +540,19 @@ class CloudSyncService {
             },
             body: jsonEncode(payload),
           )
-          .timeout(const Duration(seconds: 8));
+          .timeout(const Duration(seconds: 10));
+      if (response.statusCode == 401) {
+        response = await http
+            .post(
+              uri,
+              headers: {
+                ..._anonHeaders,
+                'Prefer': 'resolution=merge-duplicates',
+              },
+              body: jsonEncode(payload),
+            )
+            .timeout(const Duration(seconds: 10));
+      }
       return response.statusCode >= 200 && response.statusCode < 300;
     } catch (e) {
       debugPrint('CloudSyncService.createCustomAlbum error: $e');
@@ -557,7 +585,7 @@ class CloudSyncService {
         payload['added_by_name'] = _currentAuth.shortLabel;
       }
 
-      final response = await http
+      var response = await http
           .post(
             uri,
             headers: {
@@ -566,7 +594,19 @@ class CloudSyncService {
             },
             body: jsonEncode(payload),
           )
-          .timeout(const Duration(seconds: 8));
+          .timeout(const Duration(seconds: 10));
+      if (response.statusCode == 401) {
+        response = await http
+            .post(
+              uri,
+              headers: {
+                ..._anonHeaders,
+                'Prefer': 'resolution=merge-duplicates',
+              },
+              body: jsonEncode(payload),
+            )
+            .timeout(const Duration(seconds: 10));
+      }
       return response.statusCode >= 200 && response.statusCode < 300;
     } catch (e) {
       debugPrint('CloudSyncService.addCustomPhoto error: $e');
@@ -591,7 +631,7 @@ class CloudSyncService {
         payload['updated_by_name'] = _currentAuth.shortLabel;
       }
 
-      final response = await http
+      var response = await http
           .post(
             uri,
             headers: {
@@ -600,7 +640,19 @@ class CloudSyncService {
             },
             body: jsonEncode(payload),
           )
-          .timeout(const Duration(seconds: 8));
+          .timeout(const Duration(seconds: 10));
+      if (response.statusCode == 401) {
+        response = await http
+            .post(
+              uri,
+              headers: {
+                ..._anonHeaders,
+                'Prefer': 'resolution=merge-duplicates',
+              },
+              body: jsonEncode(payload),
+            )
+            .timeout(const Duration(seconds: 10));
+      }
       return response.statusCode >= 200 && response.statusCode < 300;
     } catch (e) {
       debugPrint('CloudSyncService.savePhotoOverride error: $e');

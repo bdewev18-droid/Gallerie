@@ -5,17 +5,19 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'services/album_order_service.dart';
 import 'services/app_update_service.dart';
 import 'services/cloud_sync_service.dart';
 import 'services/share_service.dart';
+import 'widgets/album_hero_banner.dart';
 import 'widgets/share_dialog.dart';
 import 'widgets/viewer_home_screen.dart';
 import 'widgets/viewer_management_screen.dart';
 import 'widgets/world_map_tab.dart';
 import 'widgets/world_wonders.dart';
 
-const int appBuildNumber = 31;
-const String appVersionLabel = "1.0.30";
+const int appBuildNumber = 32;
+const String appVersionLabel = "1.0.31";
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -311,6 +313,7 @@ class _HomeScreenState extends State<HomeScreen> {
   static const String _kActiveTripNodeId = '__active_trip__';
   static const String _kCollabTripAlbumId = 'collab_voyage_en_cours';
   final Map<String, int> _albumCoverPhotoIdById = {};
+  Map<String, AlbumOrderConfig> _albumOrderById = {};
   final Map<int, PhotoRatingRecord> _ratingsByPhotoId = {};
   final Map<int, DateTime> _trashedAtByPhotoId = {};
   final Set<int> _purgedPhotoIds = {};
@@ -329,8 +332,12 @@ class _HomeScreenState extends State<HomeScreen> {
     _initPendingShare();
     _authSub = CloudSyncService.authStream.listen((session) {
       if (mounted) {
+        final wasSignedIn = _auth.isSignedIn;
         setState(() => _auth = session);
         if (session.isSignedIn && _initialCloudSyncDone) {
+          if (!wasSignedIn || !_cloudTableReady) {
+            _syncWithCloud(silent: true);
+          }
           WidgetsBinding.instance.addPostFrameCallback((_) => _tryConsumePendingShare());
         }
       }
@@ -908,11 +915,14 @@ class _HomeScreenState extends State<HomeScreen> {
       final delta = await CloudSyncService.fetchCloudDeltas();
       if (!mounted) return;
       _cloudTableReady = delta.tableReady;
-      _shareState = ShareService.parseFromCustomAlbums(delta.customAlbums);
+      if (delta.tableReady) {
+        _shareState = ShareService.parseFromCustomAlbums(delta.customAlbums);
+        _albumOrderById = AlbumOrderService.parseFromCustomAlbums(delta.customAlbums);
+      }
 
       // 1. Appliquer les nouveaux dossiers & albums (ainsi que déplacements, suppressions, pays, couvertures, notes, corbeille et voyage actif)
       for (final ca in delta.customAlbums) {
-        if (ShareService.isShareMetaRecord(ca)) {
+        if (ShareService.isShareMetaRecord(ca) || AlbumOrderService.isOrderMetaRecord(ca)) {
           continue;
         }
         if (ca.parentId == _kPurgeMetaParentId || ca.id.startsWith('__purged__')) {
@@ -1393,9 +1403,46 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  Future<void> _handleSaveAlbumOrder(String albumId, AlbumOrderConfig config) async {
+    setState(() {
+      _albumOrderById = Map<String, AlbumOrderConfig>.from(_albumOrderById)..[albumId] = config;
+    });
+    final ok = await AlbumOrderService.saveAlbumOrder(albumId, config);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        backgroundColor: const Color(0xFF1E293B),
+        content: Text(
+          ok
+              ? '✔ Ordre de l\'album enregistré et synchronisé !'
+              : '⚠ Ordre enregistré localement.',
+          style: const TextStyle(color: Colors.white, fontSize: 12),
+        ),
+      ),
+    );
+  }
+
+  List<String> _buildHeroBadgesForNode(AlbumNode node) {
+    final badges = <String>[];
+    final iso = _getEffectiveCountryIsoForNode(node.id);
+    if (iso != null) {
+      final country = kCountriesByIso[iso];
+      if (country != null) {
+        badges.add('${country.flag} ${country.nameFr}');
+      }
+    }
+    for (final wonder in kWorldWonders) {
+      if (_wonderStates[wonder.id]?.assignedAlbumId == node.id) {
+        badges.add('🏛️ ${wonder.name}');
+      }
+    }
+    return badges;
+  }
+
   void _openAlbumForViewer(AlbumNode node) {
     final targetIds = node.isFolder ? _getAllDescendantAlbumIds(node.id) : {node.id};
     final albumPhotos = _allPhotos.where((p) => p.albums.any((aId) => targetIds.contains(aId))).toList();
+    final cover = _getCoverPhotoForNode(node, isVideoMode: false) ?? _getCoverPhotoForNode(node, isVideoMode: true);
     Navigator.push(
       context,
       MaterialPageRoute(
@@ -1405,6 +1452,10 @@ class _HomeScreenState extends State<HomeScreen> {
           photos: albumPhotos,
           nodesById: _nodesById,
           gdriveUrl: _gdriveUrl,
+          coverImageUrl: cover?.largePreviewUrl ?? cover?.thumbnailUrl,
+          heroBadges: _buildHeroBadgesForNode(node),
+          initialOrderConfig: _albumOrderById[node.id],
+          onSaveAlbumOrder: null,
           likesByPhotoId: _likesByPhotoId,
           ratingsByPhotoId: null, // Les viewers ne voient pas et ne modifient pas les notes
           currentUserEmail: _auth.email,
@@ -3776,6 +3827,8 @@ class _HomeScreenState extends State<HomeScreen> {
     final targetIds = node.isFolder ? _getAllDescendantAlbumIds(node.id) : {node.id};
     final pool = _mediaMode == 1 ? _videosOnly : _photosOnly;
     final albumPhotos = pool.where((p) => p.albums.any((aId) => targetIds.contains(aId))).toList();
+    final cover = _getCoverPhotoForNode(node, isVideoMode: _mediaMode == 1) ??
+        _getCoverPhotoForNode(node, isVideoMode: _mediaMode != 1);
     Navigator.push(
       context,
       MaterialPageRoute(
@@ -3785,6 +3838,10 @@ class _HomeScreenState extends State<HomeScreen> {
           photos: albumPhotos,
           nodesById: _nodesById,
           gdriveUrl: _gdriveUrl,
+          coverImageUrl: cover?.largePreviewUrl ?? cover?.thumbnailUrl,
+          heroBadges: _buildHeroBadgesForNode(node),
+          initialOrderConfig: _albumOrderById[node.id],
+          onSaveAlbumOrder: (cfg) => _handleSaveAlbumOrder(node.id, cfg),
           likesByPhotoId: _likesByPhotoId,
           ratingsByPhotoId: _ratingsByPhotoId,
           currentUserEmail: _auth.email,
@@ -5131,6 +5188,10 @@ class PhotoGridScreen extends StatefulWidget {
   final List<PhotoItem> photos;
   final Map<String, AlbumNode> nodesById;
   final String gdriveUrl;
+  final String? coverImageUrl;
+  final List<String> heroBadges;
+  final AlbumOrderConfig? initialOrderConfig;
+  final Future<void> Function(AlbumOrderConfig config)? onSaveAlbumOrder;
   final Map<int, List<PhotoLikeRecord>>? likesByPhotoId;
   final Map<int, PhotoRatingRecord>? ratingsByPhotoId;
   final String? currentUserEmail;
@@ -5155,6 +5216,10 @@ class PhotoGridScreen extends StatefulWidget {
     required this.photos,
     required this.nodesById,
     required this.gdriveUrl,
+    this.coverImageUrl,
+    this.heroBadges = const [],
+    this.initialOrderConfig,
+    this.onSaveAlbumOrder,
     this.likesByPhotoId,
     this.ratingsByPhotoId,
     this.currentUserEmail,
@@ -5179,6 +5244,22 @@ class _PhotoGridScreenState extends State<PhotoGridScreen> {
   int _uploadDone = 0;
   int _uploadTotal = 0;
   String _uploadCurrentFile = '';
+  String? _coverImageUrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _coverImageUrl = widget.coverImageUrl;
+  }
+
+  String? _resolveCoverUrl() {
+    if (_coverImageUrl != null && _coverImageUrl!.isNotEmpty) return _coverImageUrl;
+    for (final p in widget.photos) {
+      final url = p.largePreviewUrl ?? p.thumbnailUrl;
+      if (url != null && url.isNotEmpty) return url;
+    }
+    return null;
+  }
 
   Future<void> _handleUpload() async {
     if (widget.onUploadToAlbum == null || _isUploading) return;
@@ -5373,6 +5454,15 @@ class _PhotoGridScreenState extends State<PhotoGridScreen> {
               photos: widget.photos,
               nodesById: widget.nodesById,
               gdriveUrl: widget.gdriveUrl,
+              heroBanner: AlbumHeroBanner(
+                title: widget.title,
+                coverImageUrl: _resolveCoverUrl(),
+                photoCount: widget.photos.where((p) => !p.isVideo).length,
+                videoCount: widget.photos.where((p) => p.isVideo).length,
+                badges: widget.heroBadges,
+              ),
+              initialOrderConfig: widget.initialOrderConfig,
+              onSaveAlbumOrder: widget.onSaveAlbumOrder,
               likesByPhotoId: widget.likesByPhotoId,
               ratingsByPhotoId: widget.ratingsByPhotoId,
               currentUserEmail: widget.currentUserEmail,
@@ -5382,7 +5472,16 @@ class _PhotoGridScreenState extends State<PhotoGridScreen> {
               onDeletePhoto: widget.onDeletePhoto,
               onBulkAssignAlbum: widget.onBulkAssignAlbum,
               onBulkDeletePhotos: widget.onBulkDeletePhotos,
-              onSetAlbumCover: widget.onSetAlbumCover,
+              onSetAlbumCover: widget.onSetAlbumCover == null
+                  ? null
+                  : (photo) async {
+                      await widget.onSetAlbumCover!(photo);
+                      if (mounted) {
+                        setState(() {
+                          _coverImageUrl = photo.largePreviewUrl ?? photo.thumbnailUrl;
+                        });
+                      }
+                    },
               onSharePhoto: widget.onSharePhoto,
             ),
           ),
@@ -5397,6 +5496,9 @@ class PhotoGridBody extends StatefulWidget {
   final Map<String, AlbumNode> nodesById;
   final String gdriveUrl;
   final Widget? header;
+  final Widget? heroBanner;
+  final AlbumOrderConfig? initialOrderConfig;
+  final Future<void> Function(AlbumOrderConfig config)? onSaveAlbumOrder;
   final Map<int, List<PhotoLikeRecord>>? likesByPhotoId;
   final Map<int, PhotoRatingRecord>? ratingsByPhotoId;
   final String? currentUserEmail;
@@ -5415,6 +5517,9 @@ class PhotoGridBody extends StatefulWidget {
     required this.nodesById,
     required this.gdriveUrl,
     this.header,
+    this.heroBanner,
+    this.initialOrderConfig,
+    this.onSaveAlbumOrder,
     this.likesByPhotoId,
     this.ratingsByPhotoId,
     this.currentUserEmail,
@@ -5442,10 +5547,103 @@ class _PhotoGridBodyState extends State<PhotoGridBody> {
   int _filterMinRating = 0;
   PhotoFlagStatus? _filterStatus;
 
+  late AlbumSortMode _sortMode;
+  late List<int> _customOrderIds;
+  bool _isReorderMode = false;
+  List<int> _draftCustomOrderIds = [];
+  bool _isSavingOrder = false;
+
   @override
   void initState() {
     super.initState();
+    _sortMode = widget.initialOrderConfig?.defaultMode ?? AlbumSortMode.captureDateDesc;
+    _customOrderIds = List<int>.from(widget.initialOrderConfig?.customPhotoIds ?? const []);
     _scrollController.addListener(_onScroll);
+  }
+
+  List<PhotoItem> _getSortedAndFilteredPhotos() {
+    final activeMode = _isReorderMode ? AlbumSortMode.custom : _sortMode;
+    final activeOrder = _isReorderMode ? _draftCustomOrderIds : _customOrderIds;
+    final sorted = AlbumOrderService.sortItems<PhotoItem>(
+      items: widget.photos,
+      mode: activeMode,
+      customOrderIds: activeOrder,
+      getId: (p) => p.id,
+      getFilename: (p) => p.filename,
+      getCaptureDate: (p) => p.captureDate,
+      getDateFolder: (p) => p.dateFolder,
+      getYear: (p) => p.year,
+    );
+    if (_isReorderMode) return sorted;
+
+    final hasActiveFilter = _filterLikedOnly || _filterMinRating > 0 || _filterStatus != null;
+    if (!hasActiveFilter) return sorted;
+
+    return sorted.where((p) {
+      if (_filterLikedOnly) {
+        final likes = widget.likesByPhotoId?[p.id] ?? const <PhotoLikeRecord>[];
+        if (likes.isEmpty) return false;
+      }
+      final rec = widget.ratingsByPhotoId?[p.id] ?? const PhotoRatingRecord();
+      if (_filterMinRating > 0 && rec.rating < _filterMinRating) return false;
+      if (_filterStatus != null && rec.status != _filterStatus) return false;
+      return true;
+    }).toList();
+  }
+
+  void _enterReorderMode() {
+    final currentSorted = _getSortedAndFilteredPhotos();
+    final allSorted = AlbumOrderService.sortItems<PhotoItem>(
+      items: widget.photos,
+      mode: _sortMode,
+      customOrderIds: _customOrderIds,
+      getId: (p) => p.id,
+      getFilename: (p) => p.filename,
+      getCaptureDate: (p) => p.captureDate,
+      getDateFolder: (p) => p.dateFolder,
+      getYear: (p) => p.year,
+    );
+    final baseIds = allSorted.isNotEmpty ? allSorted.map((p) => p.id).toList() : currentSorted.map((p) => p.id).toList();
+    setState(() {
+      _isSelectionMode = false;
+      _selectedPhotoIds.clear();
+      _filterLikedOnly = false;
+      _filterMinRating = 0;
+      _filterStatus = null;
+      _draftCustomOrderIds = baseIds;
+      _isReorderMode = true;
+      _visibleCount = widget.photos.length;
+    });
+  }
+
+  void _moveDraftPhoto(int draggedPhotoId, int targetIndex) {
+    final fromIdx = _draftCustomOrderIds.indexOf(draggedPhotoId);
+    if (fromIdx < 0 || fromIdx == targetIndex) return;
+    setState(() {
+      final moved = _draftCustomOrderIds.removeAt(fromIdx);
+      final clampedTarget = targetIndex.clamp(0, _draftCustomOrderIds.length);
+      _draftCustomOrderIds.insert(clampedTarget, moved);
+    });
+  }
+
+  Future<void> _saveReorderChanges() async {
+    if (widget.onSaveAlbumOrder == null || _isSavingOrder) return;
+    setState(() => _isSavingOrder = true);
+    try {
+      final nextConfig = AlbumOrderConfig(
+        defaultMode: AlbumSortMode.custom,
+        customPhotoIds: List<int>.from(_draftCustomOrderIds),
+      );
+      await widget.onSaveAlbumOrder!(nextConfig);
+      if (!mounted) return;
+      setState(() {
+        _sortMode = AlbumSortMode.custom;
+        _customOrderIds = List<int>.from(_draftCustomOrderIds);
+        _isReorderMode = false;
+      });
+    } finally {
+      if (mounted) setState(() => _isSavingOrder = false);
+    }
   }
 
   @override
@@ -5622,6 +5820,131 @@ class _PhotoGridBodyState extends State<PhotoGridBody> {
     );
   }
 
+  Widget _buildReorderTile({
+    required PhotoItem photo,
+    required int index,
+    required bool isWide,
+    required Widget tileChild,
+  }) {
+    final decoratedTile = Stack(
+      fit: StackFit.expand,
+      children: [
+        tileChild,
+        Positioned(
+          top: 6,
+          left: 6,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+            decoration: BoxDecoration(
+              color: Colors.black.withValues(alpha: 0.72),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: Colors.white30),
+            ),
+            child: Text(
+              '#${index + 1}',
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 11,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ),
+        ),
+        Positioned(
+          top: 6,
+          right: 6,
+          child: Container(
+            padding: const EdgeInsets.all(4),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF97316).withValues(alpha: 0.92),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: const Icon(Icons.drag_indicator_rounded, size: 15, color: Colors.white),
+          ),
+        ),
+      ],
+    );
+
+    final feedbackWidget = Material(
+      color: Colors.transparent,
+      elevation: 10,
+      borderRadius: BorderRadius.circular(12),
+      clipBehavior: Clip.antiAlias,
+      child: SizedBox(
+        width: isWide ? 140 : 110,
+        height: isWide ? 140 : 110,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            if (photo.thumbnailUrl != null)
+              Image.network(photo.thumbnailUrl!, fit: BoxFit.cover)
+            else
+              Container(color: const Color(0xFF1E293B)),
+            Container(
+              decoration: BoxDecoration(
+                border: Border.all(color: const Color(0xFFF97316), width: 3),
+                borderRadius: BorderRadius.circular(12),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    final childWhenDragging = Opacity(
+      opacity: 0.28,
+      child: decoratedTile,
+    );
+
+    return DragTarget<int>(
+      key: ValueKey('reorder_${photo.id}'),
+      onWillAcceptWithDetails: (details) => details.data != photo.id,
+      onAcceptWithDetails: (details) => _moveDraftPhoto(details.data, index),
+      builder: (context, candidateData, rejectedData) {
+        final isHovered = candidateData.isNotEmpty;
+        final wrapped = AnimatedContainer(
+          duration: const Duration(milliseconds: 140),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(10),
+            border: isHovered
+                ? Border.all(color: const Color(0xFFF97316), width: 3)
+                : Border.all(color: const Color(0xFFFDBA74).withValues(alpha: 0.55), width: 1.5),
+            boxShadow: isHovered
+                ? [
+                    BoxShadow(
+                      color: const Color(0xFFF97316).withValues(alpha: 0.35),
+                      blurRadius: 12,
+                      spreadRadius: 1,
+                    ),
+                  ]
+                : null,
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: decoratedTile,
+        );
+
+        if (isWide) {
+          return Draggable<int>(
+            data: photo.id,
+            feedback: feedbackWidget,
+            childWhenDragging: childWhenDragging,
+            child: MouseRegion(
+              cursor: SystemMouseCursors.grab,
+              child: wrapped,
+            ),
+          );
+        }
+        return LongPressDraggable<int>(
+          data: photo.id,
+          delay: const Duration(milliseconds: 180),
+          feedback: feedbackWidget,
+          childWhenDragging: childWhenDragging,
+          child: wrapped,
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final allPhotos = widget.photos;
@@ -5638,26 +5961,18 @@ class _PhotoGridBodyState extends State<PhotoGridBody> {
       );
     }
 
-    final hasFilterBar = widget.ratingsByPhotoId != null || widget.likesByPhotoId != null;
-    final hasActiveFilter = _filterLikedOnly || _filterMinRating > 0 || _filterStatus != null;
-    final photos = !hasActiveFilter
-        ? allPhotos
-        : allPhotos.where((p) {
-            if (_filterLikedOnly) {
-              final likes = widget.likesByPhotoId?[p.id] ?? const <PhotoLikeRecord>[];
-              if (likes.isEmpty) return false;
-            }
-            final rec = widget.ratingsByPhotoId?[p.id] ?? const PhotoRatingRecord();
-            if (_filterMinRating > 0 && rec.rating < _filterMinRating) return false;
-            if (_filterStatus != null && rec.status != _filterStatus) return false;
-            return true;
-          }).toList();
+    final hasFilterBar = true;
+    final hasActiveFilter = !_isReorderMode && (_filterLikedOnly || _filterMinRating > 0 || _filterStatus != null);
+    final photos = _getSortedAndFilteredPhotos();
 
-    final displayCount = _visibleCount < photos.length ? _visibleCount : photos.length;
-    final supportsBulk = widget.onAssignAlbum != null ||
-        widget.onDeletePhoto != null ||
-        widget.onBulkAssignAlbum != null ||
-        widget.onBulkDeletePhotos != null;
+    final displayCount = _isReorderMode
+        ? photos.length
+        : (_visibleCount < photos.length ? _visibleCount : photos.length);
+    final supportsBulk = !_isReorderMode &&
+        (widget.onAssignAlbum != null ||
+            widget.onDeletePhoto != null ||
+            widget.onBulkAssignAlbum != null ||
+            widget.onBulkDeletePhotos != null);
     final selectedPhotos = photos.where((p) => _selectedPhotoIds.contains(p.id)).toList();
 
     return LayoutBuilder(
@@ -5671,7 +5986,7 @@ class _PhotoGridBodyState extends State<PhotoGridBody> {
         return Column(
           children: [
             if (widget.header != null) widget.header!,
-            if (hasFilterBar)
+            if (hasFilterBar && !_isReorderMode)
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -5683,26 +5998,130 @@ class _PhotoGridBodyState extends State<PhotoGridBody> {
                   scrollDirection: Axis.horizontal,
                   child: Row(
                     children: [
-                      FilterChip(
-                        avatar: Icon(
-                          _filterLikedOnly ? Icons.favorite : Icons.favorite_border,
-                          size: 14,
-                          color: _filterLikedOnly ? Colors.white : const Color(0xFFF43F5E),
-                        ),
-                        label: Text(
-                          'Likées',
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            color: _filterLikedOnly ? Colors.white : const Color(0xFF475569),
-                            fontWeight: _filterLikedOnly ? FontWeight.bold : FontWeight.w500,
+                      // Filtre de tri (Date, Alphabétique, Ordre personnalisé)
+                      PopupMenuButton<AlbumSortMode>(
+                        tooltip: 'Ordre d\'affichage',
+                        onSelected: (mode) async {
+                          setState(() => _sortMode = mode);
+                          if (widget.onSaveAlbumOrder != null) {
+                            await widget.onSaveAlbumOrder!(
+                              AlbumOrderConfig(
+                                defaultMode: mode,
+                                customPhotoIds: _customOrderIds,
+                              ),
+                            );
+                          }
+                        },
+                        itemBuilder: (_) => [
+                          PopupMenuItem(
+                            value: AlbumSortMode.captureDateDesc,
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.schedule_rounded,
+                                  size: 17,
+                                  color: _sortMode == AlbumSortMode.captureDateDesc ? const Color(0xFFF97316) : const Color(0xFF64748B),
+                                ),
+                                const SizedBox(width: 8),
+                                const Text('Date de prise de vue (récent → ancien)'),
+                              ],
+                            ),
                           ),
+                          PopupMenuItem(
+                            value: AlbumSortMode.captureDateAsc,
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.history_rounded,
+                                  size: 17,
+                                  color: _sortMode == AlbumSortMode.captureDateAsc ? const Color(0xFFF97316) : const Color(0xFF64748B),
+                                ),
+                                const SizedBox(width: 8),
+                                const Text('Date de prise de vue (ancien → récent)'),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: AlbumSortMode.alphabetical,
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.sort_by_alpha_rounded,
+                                  size: 17,
+                                  color: _sortMode == AlbumSortMode.alphabetical ? const Color(0xFFF97316) : const Color(0xFF64748B),
+                                ),
+                                const SizedBox(width: 8),
+                                const Text('Alphabétique (A → Z)'),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: AlbumSortMode.custom,
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.auto_awesome_rounded,
+                                  size: 17,
+                                  color: _sortMode == AlbumSortMode.custom ? const Color(0xFFF97316) : const Color(0xFF64748B),
+                                ),
+                                const SizedBox(width: 8),
+                                const Text('Ordre personnalisé'),
+                              ],
+                            ),
+                          ),
+                        ],
+                        child: Chip(
+                          avatar: const Icon(Icons.sort_rounded, size: 15, color: Color(0xFFF97316)),
+                          label: Text(
+                            _sortMode.shortLabel,
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: Color(0xFF9A3412),
+                            ),
+                          ),
+                          backgroundColor: const Color(0xFFFFF7ED),
+                          side: const BorderSide(color: Color(0xFFFDBA74)),
+                          visualDensity: VisualDensity.compact,
                         ),
-                        selected: _filterLikedOnly,
-                        selectedColor: const Color(0xFFF43F5E),
-                        backgroundColor: const Color(0xFFF6EFE2),
-                        visualDensity: VisualDensity.compact,
-                        onSelected: (v) => setState(() => _filterLikedOnly = v),
                       ),
+                      if (widget.onSaveAlbumOrder != null) ...[
+                        const SizedBox(width: 6),
+                        ActionChip(
+                          avatar: const Icon(Icons.drag_indicator_rounded, size: 15, color: Color(0xFF7C3AED)),
+                          label: const Text(
+                            'Réorganiser',
+                            style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: Color(0xFF5B21B6)),
+                          ),
+                          backgroundColor: const Color(0xFFF5F3FF),
+                          side: const BorderSide(color: Color(0xFFC4B5FD)),
+                          visualDensity: VisualDensity.compact,
+                          onPressed: _enterReorderMode,
+                        ),
+                      ],
+                      if (widget.likesByPhotoId != null) ...[
+                        const SizedBox(width: 6),
+                        FilterChip(
+                          avatar: Icon(
+                            _filterLikedOnly ? Icons.favorite : Icons.favorite_border,
+                            size: 14,
+                            color: _filterLikedOnly ? Colors.white : const Color(0xFFF43F5E),
+                          ),
+                          label: Text(
+                            'Likées',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: _filterLikedOnly ? Colors.white : const Color(0xFF475569),
+                              fontWeight: _filterLikedOnly ? FontWeight.bold : FontWeight.w500,
+                            ),
+                          ),
+                          selected: _filterLikedOnly,
+                          selectedColor: const Color(0xFFF43F5E),
+                          backgroundColor: const Color(0xFFF6EFE2),
+                          visualDensity: VisualDensity.compact,
+                          onSelected: (v) => setState(() => _filterLikedOnly = v),
+                        ),
+                      ],
                       if (widget.ratingsByPhotoId != null) ...[
                         const SizedBox(width: 6),
                         PopupMenuButton<int>(
@@ -5785,6 +6204,51 @@ class _PhotoGridBodyState extends State<PhotoGridBody> {
                   ),
                 ),
               ),
+            if (_isReorderMode)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                decoration: const BoxDecoration(
+                  color: Color(0xFFFFF7ED),
+                  border: Border(bottom: BorderSide(color: Color(0xFFFDBA74))),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.drag_indicator_rounded, color: Color(0xFFF97316), size: 20),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        isWide
+                            ? 'Mode réorganisation : glissez-déposez les photos pour choisir leur ordre'
+                            : 'Maintenez puis glissez une photo pour la déplacer',
+                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFF9A3412)),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: _isSavingOrder
+                          ? null
+                          : () => setState(() => _isReorderMode = false),
+                      child: const Text('Annuler', style: TextStyle(fontSize: 12, color: Color(0xFF64748B))),
+                    ),
+                    const SizedBox(width: 4),
+                    FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: const Color(0xFFF97316),
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      ),
+                      onPressed: _isSavingOrder ? null : _saveReorderChanges,
+                      icon: _isSavingOrder
+                          ? const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                            )
+                          : const Icon(Icons.check_rounded, size: 16),
+                      label: const Text('Enregistrer', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                    ),
+                  ],
+                ),
+              ),
             if (supportsBulk)
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -5852,48 +6316,69 @@ class _PhotoGridBodyState extends State<PhotoGridBody> {
                   }
                   return false;
                 },
-                child: GridView.builder(
+                child: CustomScrollView(
                   controller: _scrollController,
-                  padding: EdgeInsets.all(gridPadding),
                   cacheExtent: 250,
-                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: crossAxisCount,
-                    crossAxisSpacing: gridSpacing,
-                    mainAxisSpacing: gridSpacing,
-                  ),
-                  itemCount: displayCount,
-                  itemBuilder: (context, idx) {
-                    final photo = photos[idx];
-                    final photoLikes = widget.likesByPhotoId?[photo.id] ?? const <PhotoLikeRecord>[];
-                    final isLikedByMe = widget.currentUserEmail != null &&
-                        photoLikes.any((l) => l.userEmail == widget.currentUserEmail);
-                    final ratingRec = widget.ratingsByPhotoId?[photo.id] ?? const PhotoRatingRecord();
-                    final isSelected = _selectedPhotoIds.contains(photo.id);
-                    return _PhotoGridTile(
-                      key: ValueKey(photo.id),
-                      photo: photo,
-                      likeCount: photoLikes.length,
-                      isLikedByMe: isLikedByMe,
-                      rating: ratingRec.rating,
-                      flagStatus: ratingRec.status,
-                      isSelectionMode: _isSelectionMode,
-                      isSelected: isSelected,
-                      onLongPress: supportsBulk ? () => _toggleSelection(photo.id) : null,
-                      onToggleLike: widget.onToggleLike != null
-                          ? () async {
-                              await widget.onToggleLike!(photo);
-                              if (mounted) setState(() {});
+                  slivers: [
+                    if (widget.heroBanner != null && !_isReorderMode)
+                      SliverToBoxAdapter(child: widget.heroBanner!),
+                    SliverPadding(
+                      padding: EdgeInsets.all(gridPadding),
+                      sliver: SliverGrid(
+                        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: crossAxisCount,
+                          crossAxisSpacing: gridSpacing,
+                          mainAxisSpacing: gridSpacing,
+                        ),
+                        delegate: SliverChildBuilderDelegate(
+                          (context, idx) {
+                            final photo = photos[idx];
+                            final photoLikes = widget.likesByPhotoId?[photo.id] ?? const <PhotoLikeRecord>[];
+                            final isLikedByMe = widget.currentUserEmail != null &&
+                                photoLikes.any((l) => l.userEmail == widget.currentUserEmail);
+                            final ratingRec = widget.ratingsByPhotoId?[photo.id] ?? const PhotoRatingRecord();
+                            final isSelected = _selectedPhotoIds.contains(photo.id);
+                            final tile = _PhotoGridTile(
+                              key: ValueKey(photo.id),
+                              photo: photo,
+                              likeCount: photoLikes.length,
+                              isLikedByMe: isLikedByMe,
+                              rating: ratingRec.rating,
+                              flagStatus: ratingRec.status,
+                              isSelectionMode: _isSelectionMode,
+                              isSelected: isSelected,
+                              onLongPress: (!_isReorderMode && supportsBulk) ? () => _toggleSelection(photo.id) : null,
+                              onToggleLike: (!_isReorderMode && widget.onToggleLike != null)
+                                  ? () async {
+                                      await widget.onToggleLike!(photo);
+                                      if (mounted) setState(() {});
+                                    }
+                                  : null,
+                              onTap: _isReorderMode
+                                  ? () {}
+                                  : () {
+                                      if (_isSelectionMode) {
+                                        _toggleSelection(photo.id);
+                                      } else {
+                                        _openLightbox(context, photo);
+                                      }
+                                    },
+                            );
+                            if (_isReorderMode) {
+                              return _buildReorderTile(
+                                photo: photo,
+                                index: idx,
+                                isWide: isWide,
+                                tileChild: tile,
+                              );
                             }
-                          : null,
-                      onTap: () {
-                        if (_isSelectionMode) {
-                          _toggleSelection(photo.id);
-                        } else {
-                          _openLightbox(context, photo);
-                        }
-                      },
-                    );
-                  },
+                            return tile;
+                          },
+                          childCount: displayCount,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -5995,7 +6480,8 @@ class _PhotoGridBodyState extends State<PhotoGridBody> {
   }
 
   void _openFullScreenZoom(BuildContext context, PhotoItem photo, String fileViewUrl) {
-    final gallery = widget.photos.where((p) => !p.isVideo && (p.largePreviewUrl ?? p.thumbnailUrl) != null).toList();
+    final orderedPhotos = _getSortedAndFilteredPhotos();
+    final gallery = orderedPhotos.where((p) => !p.isVideo && (p.largePreviewUrl ?? p.thumbnailUrl) != null).toList();
     var initialIdx = gallery.indexWhere((p) => p.id == photo.id);
     if (initialIdx < 0) {
       final fallbackUrl = photo.largePreviewUrl ?? photo.thumbnailUrl;
