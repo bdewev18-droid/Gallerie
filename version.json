@@ -1,6 +1,6 @@
 {
-  "version": "1.0.29",
-  "buildNumber": 30,
+  "version": "1.0.30",
+  "buildNumber": 31,
   "apkUrl": "https://github.com/bdewev18-droid/Gallerie/releases/latest/download/app-release.apk",
-  "releaseNotes": "v1.0.29 : Bouton de copie directe de l'URL Light de l'image dans la popin de prévisualisation de la galerie."
+  "releaseNotes": "v1.0.30 : Partage d'albums et photos (profils Viewer, groupes, Admins, WhatsApp/lien, HP Viewer) + barre de progression et affichage en direct lors de l'upload dans un album."
 }

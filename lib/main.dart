@@ -7,11 +7,15 @@ import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'services/app_update_service.dart';
 import 'services/cloud_sync_service.dart';
+import 'services/share_service.dart';
+import 'widgets/share_dialog.dart';
+import 'widgets/viewer_home_screen.dart';
+import 'widgets/viewer_management_screen.dart';
 import 'widgets/world_map_tab.dart';
 import 'widgets/world_wonders.dart';
 
-const int appBuildNumber = 30;
-const String appVersionLabel = "1.0.29";
+const int appBuildNumber = 31;
+const String appVersionLabel = "1.0.30";
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -314,18 +318,41 @@ class _HomeScreenState extends State<HomeScreen> {
   ActiveTripConfig? _activeTrip;
   AuthUserSession _auth = CloudSyncService.currentAuth;
   StreamSubscription<AuthUserSession>? _authSub;
+  ShareState _shareState = const ShareState();
+  PendingShareTarget? _pendingShare;
+  bool _initialCloudSyncDone = false;
+  bool _pendingShareNavigating = false;
 
   @override
   void initState() {
     super.initState();
+    _initPendingShare();
     _authSub = CloudSyncService.authStream.listen((session) {
       if (mounted) {
         setState(() => _auth = session);
+        if (session.isSignedIn && _initialCloudSyncDone) {
+          WidgetsBinding.instance.addPostFrameCallback((_) => _tryConsumePendingShare());
+        }
       }
     });
     _loadCatalog();
     _loadWonderStates();
     _checkLaunchUpdate();
+  }
+
+  Future<void> _initPendingShare() async {
+    final fromUrl = ShareService.readShareFromCurrentUrl();
+    if (fromUrl != null) {
+      await ShareService.savePendingShare(fromUrl);
+      if (mounted) {
+        setState(() => _pendingShare = fromUrl);
+      }
+      return;
+    }
+    final saved = await ShareService.loadPendingShare();
+    if (saved != null && mounted) {
+      setState(() => _pendingShare = saved);
+    }
   }
 
   Future<void> _loadWonderStates() async {
@@ -881,9 +908,13 @@ class _HomeScreenState extends State<HomeScreen> {
       final delta = await CloudSyncService.fetchCloudDeltas();
       if (!mounted) return;
       _cloudTableReady = delta.tableReady;
+      _shareState = ShareService.parseFromCustomAlbums(delta.customAlbums);
 
       // 1. Appliquer les nouveaux dossiers & albums (ainsi que déplacements, suppressions, pays, couvertures, notes, corbeille et voyage actif)
       for (final ca in delta.customAlbums) {
+        if (ShareService.isShareMetaRecord(ca)) {
+          continue;
+        }
         if (ca.parentId == _kPurgeMetaParentId || ca.id.startsWith('__purged__')) {
           final idStr = ca.id.startsWith('__purged__') ? ca.id.substring('__purged__'.length) : ca.id;
           final pid = int.tryParse(idStr);
@@ -1072,7 +1103,11 @@ class _HomeScreenState extends State<HomeScreen> {
       }
     } finally {
       if (mounted) {
-        setState(() => _isSyncingCloud = false);
+        setState(() {
+          _isSyncingCloud = false;
+          _initialCloudSyncDone = true;
+        });
+        WidgetsBinding.instance.addPostFrameCallback((_) => _tryConsumePendingShare());
       }
     }
   }
@@ -1082,9 +1117,411 @@ class _HomeScreenState extends State<HomeScreen> {
     await launchUrl(uri, mode: LaunchMode.externalApplication);
   }
 
+  Future<void> _saveAdminProfile(AdminProfile admin) async {
+    final next = Map<String, AdminProfile>.from(_shareState.adminsByEmail);
+    next[admin.normalizedEmail] = admin;
+    setState(() {
+      _shareState = ShareState(
+        adminsByEmail: next,
+        viewersByEmail: _shareState.viewersByEmail,
+        groupsById: _shareState.groupsById,
+        sharesById: _shareState.sharesById,
+      );
+    });
+    await ShareService.saveAdmin(admin);
+  }
+
+  Future<void> _deleteAdminProfile(String email) async {
+    final norm = email.trim().toLowerCase();
+    final next = Map<String, AdminProfile>.from(_shareState.adminsByEmail)..remove(norm);
+    setState(() {
+      _shareState = ShareState(
+        adminsByEmail: next,
+        viewersByEmail: _shareState.viewersByEmail,
+        groupsById: _shareState.groupsById,
+        sharesById: _shareState.sharesById,
+      );
+    });
+    await ShareService.deleteAdmin(norm);
+  }
+
+  Future<void> _saveViewerProfile(ViewerProfile viewer) async {
+    final next = Map<String, ViewerProfile>.from(_shareState.viewersByEmail);
+    next[viewer.normalizedEmail] = viewer;
+    setState(() {
+      _shareState = ShareState(
+        adminsByEmail: _shareState.adminsByEmail,
+        viewersByEmail: next,
+        groupsById: _shareState.groupsById,
+        sharesById: _shareState.sharesById,
+      );
+    });
+    await ShareService.saveViewer(viewer);
+  }
+
+  Future<void> _deleteViewerProfile(String email) async {
+    final norm = email.trim().toLowerCase();
+    final next = Map<String, ViewerProfile>.from(_shareState.viewersByEmail)..remove(norm);
+    setState(() {
+      _shareState = ShareState(
+        adminsByEmail: _shareState.adminsByEmail,
+        viewersByEmail: next,
+        groupsById: _shareState.groupsById,
+        sharesById: _shareState.sharesById,
+      );
+    });
+    await ShareService.deleteViewer(norm);
+  }
+
+  Future<void> _saveViewerGroup(ViewerGroup group) async {
+    final next = Map<String, ViewerGroup>.from(_shareState.groupsById);
+    next[group.id] = group;
+    setState(() {
+      _shareState = ShareState(
+        adminsByEmail: _shareState.adminsByEmail,
+        viewersByEmail: _shareState.viewersByEmail,
+        groupsById: next,
+        sharesById: _shareState.sharesById,
+      );
+    });
+    await ShareService.saveGroup(group);
+  }
+
+  Future<void> _deleteViewerGroup(String groupId) async {
+    final nextGroups = Map<String, ViewerGroup>.from(_shareState.groupsById)..remove(groupId);
+    final nextViewers = Map<String, ViewerProfile>.from(_shareState.viewersByEmail);
+    final updatedViewers = <ViewerProfile>[];
+    for (final entry in _shareState.viewersByEmail.entries) {
+      if (entry.value.groupIds.contains(groupId)) {
+        final updated = entry.value.copyWith(
+          groupIds: entry.value.groupIds.where((id) => id != groupId).toList(),
+        );
+        nextViewers[entry.key] = updated;
+        updatedViewers.add(updated);
+      }
+    }
+    setState(() {
+      _shareState = ShareState(
+        adminsByEmail: _shareState.adminsByEmail,
+        viewersByEmail: nextViewers,
+        groupsById: nextGroups,
+        sharesById: _shareState.sharesById,
+      );
+    });
+    await ShareService.deleteGroup(groupId);
+    for (final v in updatedViewers) {
+      await ShareService.saveViewer(v);
+    }
+  }
+
+  Future<void> _saveShareRecord(ShareRecord record) async {
+    final next = Map<String, ShareRecord>.from(_shareState.sharesById);
+    if (record.hasRecipients) {
+      next[record.id] = record;
+    } else {
+      next.remove(record.id);
+    }
+    setState(() {
+      _shareState = ShareState(
+        adminsByEmail: _shareState.adminsByEmail,
+        viewersByEmail: _shareState.viewersByEmail,
+        groupsById: _shareState.groupsById,
+        sharesById: next,
+      );
+    });
+    await ShareService.saveShare(record);
+  }
+
+  Future<void> _deleteShareRecord(String shareId) async {
+    final next = Map<String, ShareRecord>.from(_shareState.sharesById)..remove(shareId);
+    setState(() {
+      _shareState = ShareState(
+        adminsByEmail: _shareState.adminsByEmail,
+        viewersByEmail: _shareState.viewersByEmail,
+        groupsById: _shareState.groupsById,
+        sharesById: next,
+      );
+    });
+    await ShareService.deleteShare(shareId);
+  }
+
+  void _openShareDialogForAlbum(AlbumNode node) {
+    final cover = _getCoverPhotoForNode(node, isVideoMode: false) ?? _getCoverPhotoForNode(node, isVideoMode: true);
+    showDialog<void>(
+      context: context,
+      builder: (_) => ShareDialog(
+        targetType: ShareTargetType.album,
+        targetId: node.id,
+        targetTitle: node.name,
+        previewImageUrl: cover?.thumbnailUrl,
+        shareState: _shareState,
+        currentUserName: _auth.shortLabel,
+        onSaveShare: _saveShareRecord,
+        onDeleteShare: _deleteShareRecord,
+        onAddViewer: _saveViewerProfile,
+      ),
+    );
+  }
+
+  void _openShareDialogForPhoto(PhotoItem photo) {
+    showDialog<void>(
+      context: context,
+      builder: (_) => ShareDialog(
+        targetType: ShareTargetType.photo,
+        targetId: '${photo.id}',
+        targetTitle: photo.filename,
+        previewImageUrl: photo.thumbnailUrl ?? photo.largePreviewUrl,
+        shareState: _shareState,
+        currentUserName: _auth.shortLabel,
+        onSaveShare: _saveShareRecord,
+        onDeleteShare: _deleteShareRecord,
+        onAddViewer: _saveViewerProfile,
+      ),
+    );
+  }
+
+  void _openViewerManagementScreen() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => ViewerManagementScreen(
+          getShareState: () => _shareState,
+          currentUserEmail: _auth.email,
+          currentUserName: _auth.shortLabel,
+          resolveAlbumTitle: (albumId) => _nodesById[albumId]?.name ?? 'Album ($albumId)',
+          resolvePhotoTitle: (photoId) {
+            for (final p in _allPhotos) {
+              if (p.id == photoId) return p.filename;
+            }
+            return 'Photo #$photoId';
+          },
+          onSaveAdmin: _saveAdminProfile,
+          onDeleteAdmin: _deleteAdminProfile,
+          onSaveViewer: _saveViewerProfile,
+          onDeleteViewer: _deleteViewerProfile,
+          onSaveGroup: _saveViewerGroup,
+          onDeleteGroup: _deleteViewerGroup,
+          onDeleteShare: _deleteShareRecord,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _tryConsumePendingShare() async {
+    if (!mounted || _isLoading || !_initialCloudSyncDone || _pendingShareNavigating) return;
+    final target = _pendingShare;
+    if (target == null) return;
+
+    final role = _shareState.resolveRole(_auth);
+    if (role == UserAccessRole.signedOut || role == UserAccessRole.unauthorized) {
+      return;
+    }
+
+    _pendingShareNavigating = true;
+    _pendingShare = null;
+    await ShareService.clearPendingShare();
+
+    try {
+      final isViewer = role == UserAccessRole.viewer;
+      final email = _auth.email?.trim().toLowerCase() ?? '';
+
+      if (target.type == ShareTargetType.album) {
+        final node = _nodesById[target.targetId];
+        if (node == null) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                backgroundColor: Color(0xFF1E293B),
+                content: Text('Cet album partagé est introuvable.', style: TextStyle(color: Colors.white)),
+              ),
+            );
+          }
+          return;
+        }
+        if (isViewer && !_shareState.canViewerAccessAlbum(email, node.id)) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                backgroundColor: Color(0xFF1E293B),
+                content: Text('Vous n\'avez pas accès à cet album.', style: TextStyle(color: Colors.white)),
+              ),
+            );
+          }
+          return;
+        }
+        if (isViewer) {
+          _openAlbumForViewer(node);
+        } else {
+          _openPhotosForNode(node);
+        }
+      } else {
+        final photoId = int.tryParse(target.targetId);
+        PhotoItem? found;
+        if (photoId != null) {
+          for (final p in _allPhotos) {
+            if (p.id == photoId) {
+              found = p;
+              break;
+            }
+          }
+        }
+        if (found == null) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                backgroundColor: Color(0xFF1E293B),
+                content: Text('Cette photo partagée est introuvable.', style: TextStyle(color: Colors.white)),
+              ),
+            );
+          }
+          return;
+        }
+        if (isViewer && !_shareState.canViewerAccessPhoto(email, found.id, photoAlbumIds: found.albums)) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                backgroundColor: Color(0xFF1E293B),
+                content: Text('Vous n\'avez pas accès à cette photo.', style: TextStyle(color: Colors.white)),
+              ),
+            );
+          }
+          return;
+        }
+        _openSinglePhotoFullScreen(found, viewerMode: isViewer);
+      }
+    } finally {
+      _pendingShareNavigating = false;
+    }
+  }
+
+  void _openAlbumForViewer(AlbumNode node) {
+    final targetIds = node.isFolder ? _getAllDescendantAlbumIds(node.id) : {node.id};
+    final albumPhotos = _allPhotos.where((p) => p.albums.any((aId) => targetIds.contains(aId))).toList();
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => PhotoGridScreen(
+          title: node.name,
+          albumId: node.id,
+          photos: albumPhotos,
+          nodesById: _nodesById,
+          gdriveUrl: _gdriveUrl,
+          likesByPhotoId: _likesByPhotoId,
+          ratingsByPhotoId: null, // Les viewers ne voient pas et ne modifient pas les notes
+          currentUserEmail: _auth.email,
+          onToggleLike: _handleTogglePhotoLike,
+          onUpdateRating: null,
+          onAssignAlbum: null,
+          onDeletePhoto: null,
+          onBulkAssignAlbum: null,
+          onBulkDeletePhotos: null,
+          onSetAlbumCover: null,
+          onUploadToAlbum: null,
+          onShareAlbum: null,
+          onSharePhoto: null,
+        ),
+      ),
+    );
+  }
+
+  void _openSinglePhotoFullScreen(PhotoItem photo, {required bool viewerMode}) {
+    Navigator.of(context).push(
+      PageRouteBuilder<void>(
+        opaque: false,
+        barrierColor: Colors.black.withValues(alpha: 0.96),
+        pageBuilder: (_, __, ___) => _FullScreenPhotoViewer(
+          photos: [photo],
+          initialIndex: 0,
+          defaultGdriveUrl: _gdriveUrl,
+          onLaunchDrive: (ctx, url) => _openUrl(url),
+          likesByPhotoId: _likesByPhotoId,
+          ratingsByPhotoId: viewerMode ? null : _ratingsByPhotoId,
+          currentUserEmail: _auth.email,
+          onToggleLike: _handleTogglePhotoLike,
+          onUpdateRating: viewerMode ? null : _handleUpdatePhotoRating,
+          onSharePhoto: viewerMode ? null : _openShareDialogForPhoto,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildViewerHomeScreen() {
+    final email = _auth.email?.trim().toLowerCase() ?? '';
+    final viewer = _shareState.viewersByEmail[email];
+    final sharedAlbumRecs = _shareState.getSharedAlbumsForEmail(email);
+    final sharedPhotoRecs = _shareState.getSharedPhotosForEmail(email);
+
+    final cards = <ViewerSharedCardItem>[];
+
+    for (final rec in sharedAlbumRecs) {
+      final node = _nodesById[rec.targetId];
+      if (node == null) continue;
+      final targetIds = node.isFolder ? _getAllDescendantAlbumIds(node.id) : {node.id};
+      final mediaCount = _allPhotos.where((p) => p.albums.any((aId) => targetIds.contains(aId))).length;
+      final cover = _getCoverPhotoForNode(node, isVideoMode: false) ?? _getCoverPhotoForNode(node, isVideoMode: true);
+      cards.add(
+        ViewerSharedCardItem(
+          type: ShareTargetType.album,
+          targetId: node.id,
+          title: node.name,
+          subtitle: '$mediaCount élément(s)',
+          thumbnailUrl: cover?.thumbnailUrl,
+          sharedByName: rec.sharedByName,
+        ),
+      );
+    }
+
+    for (final rec in sharedPhotoRecs) {
+      final pid = int.tryParse(rec.targetId);
+      if (pid == null) continue;
+      PhotoItem? photo;
+      for (final p in _allPhotos) {
+        if (p.id == pid) {
+          photo = p;
+          break;
+        }
+      }
+      if (photo == null) continue;
+      cards.add(
+        ViewerSharedCardItem(
+          type: ShareTargetType.photo,
+          targetId: '${photo.id}',
+          title: photo.filename,
+          subtitle: photo.captureDate.isNotEmpty ? photo.captureDate.split(' ').first : photo.year,
+          thumbnailUrl: photo.thumbnailUrl ?? photo.largePreviewUrl,
+          sharedByName: rec.sharedByName,
+          isVideo: photo.isVideo,
+        ),
+      );
+    }
+
+    return ViewerHomeScreen(
+      auth: _auth,
+      viewerProfile: viewer,
+      items: cards,
+      isSyncing: _isSyncingCloud,
+      onRefresh: () => _syncWithCloud(silent: false),
+      onSignOut: _handleSignOut,
+      onOpenItem: (item) {
+        if (item.type == ShareTargetType.album) {
+          final node = _nodesById[item.targetId];
+          if (node != null) _openAlbumForViewer(node);
+        } else {
+          final pid = int.tryParse(item.targetId);
+          if (pid == null) return;
+          for (final p in _allPhotos) {
+            if (p.id == pid) {
+              _openSinglePhotoFullScreen(p, viewerMode: true);
+              break;
+            }
+          }
+        }
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    if (_isLoading) {
+    if (_isLoading || !_initialCloudSyncDone) {
       return const Scaffold(
         body: Center(
           child: Column(
@@ -1097,6 +1534,26 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ),
       );
+    }
+
+    final role = _shareState.resolveRole(_auth);
+    final mustGate = _shareState.hasAdmins
+        ? (role == UserAccessRole.signedOut || role == UserAccessRole.unauthorized)
+        : (role == UserAccessRole.signedOut && _pendingShare != null);
+
+    if (mustGate) {
+      return AccessGateScreen(
+        auth: _auth,
+        hasPendingShare: _pendingShare != null,
+        isSyncing: _isSyncingCloud,
+        onSignIn: _handleGoogleSignIn,
+        onSignOut: _handleSignOut,
+        onRefresh: () => _syncWithCloud(silent: false),
+      );
+    }
+
+    if (role == UserAccessRole.viewer) {
+      return _buildViewerHomeScreen();
     }
 
     if (_showPreHome) {
@@ -1700,7 +2157,20 @@ class _HomeScreenState extends State<HomeScreen> {
                     onTap: _openCollaborativeTripAlbum,
                   ),
                   const SizedBox(height: 12),
-                  // 6. Corbeille (30 jours)
+                  // 6. Partages & Profils Viewer (Admins)
+                  _buildPreHomeModeCard(
+                    icon: Icons.share_rounded,
+                    badgeIcon: _shareState.hasAdmins ? Icons.people_rounded : Icons.warning_amber_rounded,
+                    color: const Color(0xFF8B5CF6),
+                    gradientColors: const [Color(0xFF7C3AED), Color(0xFFA78BFA)],
+                    title: 'Partages & Profils Viewer',
+                    subtitle: !_shareState.hasAdmins
+                        ? '⚠️ Configurez vos 3 emails Admin (toi, Chloé, Émeline) · ${_shareState.viewersList.length} viewer(s)'
+                        : '${_shareState.viewersList.length} viewer(s) · ${_shareState.groupsList.length} groupe(s) · ${_shareState.activeShares.length} partage(s)',
+                    onTap: _openViewerManagementScreen,
+                  ),
+                  const SizedBox(height: 12),
+                  // 7. Corbeille (30 jours)
                   _buildPreHomeModeCard(
                     icon: Icons.delete_outline_rounded,
                     badgeIcon: Icons.schedule_rounded,
@@ -3061,6 +3531,17 @@ class _HomeScreenState extends State<HomeScreen> {
                       trailing: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
+                          IconButton(
+                            icon: Icon(
+                              Icons.share_rounded,
+                              size: 18,
+                              color: (_shareState.getShareForAlbum(node.id)?.hasRecipients ?? false)
+                                  ? const Color(0xFF7C3AED)
+                                  : const Color(0xFF64748B),
+                            ),
+                            tooltip: "Partager cet album",
+                            onPressed: () => _openShareDialogForAlbum(node),
+                          ),
                           if (node.isFolder && displayTotal > 0)
                             IconButton(
                               icon: const Icon(Icons.grid_view, size: 18, color: Color(0xFF64748B)),
@@ -3069,7 +3550,7 @@ class _HomeScreenState extends State<HomeScreen> {
                             ),
                           IconButton(
                             icon: const Icon(Icons.more_vert, size: 18, color: Color(0xFF64748B)),
-                            tooltip: "Actions (Déplacer, Renommer, Supprimer)",
+                            tooltip: "Actions (Partager, Déplacer, Renommer, Supprimer)",
                             onPressed: () => _showNodeActionsSheet(node),
                           ),
                           if (hasChildren)
@@ -3162,7 +3643,11 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Future<List<PhotoItem>> _pickAndUploadFilesToAlbum(AlbumNode node) async {
+  Future<List<PhotoItem>> _pickAndUploadFilesToAlbum(
+    AlbumNode node, {
+    void Function(int done, int total, String currentFilename)? onProgress,
+    void Function(PhotoItem item)? onItemUploaded,
+  }) async {
     try {
       final results = await Connectivity().checkConnectivity();
       final hasWifi = results.contains(ConnectivityResult.wifi) ||
@@ -3213,11 +3698,17 @@ class _HomeScreenState extends State<HomeScreen> {
     final uploaded = <PhotoItem>[];
     final effectiveIso = _getEffectiveCountryIsoForNode(node.id);
     final countryName = effectiveIso != null ? kCountriesByIso[effectiveIso]?.nameFr : null;
+    final total = picked.files.length;
+    onProgress?.call(0, total, picked.files.first.name);
 
-    for (int i = 0; i < picked.files.length; i++) {
+    for (int i = 0; i < total; i++) {
       final f = picked.files[i];
+      onProgress?.call(i, total, f.name);
       final bytes = f.bytes;
-      if (bytes == null) continue;
+      if (bytes == null) {
+        onProgress?.call(i + 1, total, f.name);
+        continue;
+      }
       final lower = f.name.toLowerCase();
       final isVid = lower.endsWith('.mp4') || lower.endsWith('.mov') || lower.endsWith('.avi');
       final mime = isVid ? 'video/mp4' : 'image/jpeg';
@@ -3275,6 +3766,8 @@ class _HomeScreenState extends State<HomeScreen> {
           _recalculateAlbumCounts();
         });
       }
+      onItemUploaded?.call(item);
+      onProgress?.call(i + 1, total, f.name);
     }
     return uploaded;
   }
@@ -3302,7 +3795,13 @@ class _HomeScreenState extends State<HomeScreen> {
           onBulkAssignAlbum: _handleBulkAssignAlbumToPhotos,
           onBulkDeletePhotos: _handleBulkDeletePhotos,
           onSetAlbumCover: (photo) => _handleSetAlbumCover(photo, preferredAlbumId: node.id),
-          onUploadToAlbum: () => _pickAndUploadFilesToAlbum(node),
+          onUploadToAlbum: ({onProgress, onItemUploaded}) => _pickAndUploadFilesToAlbum(
+            node,
+            onProgress: onProgress,
+            onItemUploaded: onItemUploaded,
+          ),
+          onShareAlbum: () => _openShareDialogForAlbum(node),
+          onSharePhoto: _openShareDialogForPhoto,
         ),
       ),
     );
@@ -3337,6 +3836,15 @@ class _HomeScreenState extends State<HomeScreen> {
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            ListTile(
+              leading: const Icon(Icons.share_rounded, color: Color(0xFF7C3AED)),
+              title: const Text("Partager cet album", style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+              subtitle: const Text("Choisir des viewers / groupes · WhatsApp ou lien", style: TextStyle(fontSize: 11, color: Color(0xFF64748B))),
+              onTap: () {
+                Navigator.of(dialogCtx).pop();
+                _openShareDialogForAlbum(node);
+              },
+            ),
             ListTile(
               leading: const Icon(Icons.grid_view, color: Color(0xFF0EA5E9)),
               title: const Text("Voir toutes les photos", style: TextStyle(fontSize: 14)),
@@ -4633,7 +5141,12 @@ class PhotoGridScreen extends StatefulWidget {
   final Future<void> Function(List<PhotoItem> photos, String albumId)? onBulkAssignAlbum;
   final Future<void> Function(List<PhotoItem> photos)? onBulkDeletePhotos;
   final Future<void> Function(PhotoItem photo)? onSetAlbumCover;
-  final Future<List<PhotoItem>> Function()? onUploadToAlbum;
+  final Future<List<PhotoItem>> Function({
+    void Function(int done, int total, String currentFilename)? onProgress,
+    void Function(PhotoItem item)? onItemUploaded,
+  })? onUploadToAlbum;
+  final VoidCallback? onShareAlbum;
+  final void Function(PhotoItem photo)? onSharePhoto;
 
   const PhotoGridScreen({
     super.key,
@@ -4653,6 +5166,8 @@ class PhotoGridScreen extends StatefulWidget {
     this.onBulkDeletePhotos,
     this.onSetAlbumCover,
     this.onUploadToAlbum,
+    this.onShareAlbum,
+    this.onSharePhoto,
   });
 
   @override
@@ -4661,16 +5176,36 @@ class PhotoGridScreen extends StatefulWidget {
 
 class _PhotoGridScreenState extends State<PhotoGridScreen> {
   bool _isUploading = false;
+  int _uploadDone = 0;
+  int _uploadTotal = 0;
+  String _uploadCurrentFile = '';
 
   Future<void> _handleUpload() async {
     if (widget.onUploadToAlbum == null || _isUploading) return;
-    setState(() => _isUploading = true);
+    setState(() {
+      _isUploading = true;
+      _uploadDone = 0;
+      _uploadTotal = 0;
+      _uploadCurrentFile = '';
+    });
     try {
-      final added = await widget.onUploadToAlbum!();
+      final added = await widget.onUploadToAlbum!(
+        onProgress: (done, total, currentFilename) {
+          if (!mounted) return;
+          setState(() {
+            _uploadDone = done;
+            _uploadTotal = total;
+            _uploadCurrentFile = currentFilename;
+          });
+        },
+        onItemUploaded: (item) {
+          if (!mounted) return;
+          setState(() {
+            widget.photos.insert(0, item);
+          });
+        },
+      );
       if (added.isNotEmpty && mounted) {
-        setState(() {
-          widget.photos.insertAll(0, added);
-        });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             backgroundColor: const Color(0xFF1E293B),
@@ -4691,7 +5226,14 @@ class _PhotoGridScreenState extends State<PhotoGridScreen> {
         );
       }
     } finally {
-      if (mounted) setState(() => _isUploading = false);
+      if (mounted) {
+        setState(() {
+          _isUploading = false;
+          _uploadDone = 0;
+          _uploadTotal = 0;
+          _uploadCurrentFile = '';
+        });
+      }
     }
   }
 
@@ -4719,6 +5261,12 @@ class _PhotoGridScreenState extends State<PhotoGridScreen> {
           ],
         ),
         actions: [
+          if (widget.onShareAlbum != null)
+            IconButton(
+              tooltip: 'Partager cet album',
+              icon: const Icon(Icons.share_rounded, color: Color(0xFF7C3AED)),
+              onPressed: widget.onShareAlbum,
+            ),
           if (widget.onUploadToAlbum != null)
             _isUploading
                 ? const Padding(
@@ -4763,20 +5311,82 @@ class _PhotoGridScreenState extends State<PhotoGridScreen> {
           ),
         ],
       ),
-      body: PhotoGridBody(
-        photos: widget.photos,
-        nodesById: widget.nodesById,
-        gdriveUrl: widget.gdriveUrl,
-        likesByPhotoId: widget.likesByPhotoId,
-        ratingsByPhotoId: widget.ratingsByPhotoId,
-        currentUserEmail: widget.currentUserEmail,
-        onToggleLike: widget.onToggleLike,
-        onUpdateRating: widget.onUpdateRating,
-        onAssignAlbum: widget.onAssignAlbum,
-        onDeletePhoto: widget.onDeletePhoto,
-        onBulkAssignAlbum: widget.onBulkAssignAlbum,
-        onBulkDeletePhotos: widget.onBulkDeletePhotos,
-        onSetAlbumCover: widget.onSetAlbumCover,
+      body: Column(
+        children: [
+          if (_isUploading)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+              decoration: const BoxDecoration(
+                color: Color(0xFFECFDF5),
+                border: Border(bottom: BorderSide(color: Color(0xFFA7F3D0))),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const SizedBox(
+                        width: 15,
+                        height: 15,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF059669)),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          _uploadTotal > 0
+                              ? 'Envoi en cours : $_uploadDone / $_uploadTotal (${((_uploadDone / _uploadTotal) * 100).round()}%)'
+                              : 'Préparation de l\'envoi...',
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFF065F46),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (_uploadCurrentFile.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      'Fichier : $_uploadCurrentFile · Les photos s\'affichent automatiquement au fur et à mesure.',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 11.5, color: Color(0xFF047857)),
+                    ),
+                  ],
+                  const SizedBox(height: 8),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(6),
+                    child: LinearProgressIndicator(
+                      minHeight: 6,
+                      value: (_uploadTotal > 0 && _uploadDone > 0) ? (_uploadDone / _uploadTotal) : null,
+                      backgroundColor: const Color(0xFFD1FAE5),
+                      valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFF059669)),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          Expanded(
+            child: PhotoGridBody(
+              photos: widget.photos,
+              nodesById: widget.nodesById,
+              gdriveUrl: widget.gdriveUrl,
+              likesByPhotoId: widget.likesByPhotoId,
+              ratingsByPhotoId: widget.ratingsByPhotoId,
+              currentUserEmail: widget.currentUserEmail,
+              onToggleLike: widget.onToggleLike,
+              onUpdateRating: widget.onUpdateRating,
+              onAssignAlbum: widget.onAssignAlbum,
+              onDeletePhoto: widget.onDeletePhoto,
+              onBulkAssignAlbum: widget.onBulkAssignAlbum,
+              onBulkDeletePhotos: widget.onBulkDeletePhotos,
+              onSetAlbumCover: widget.onSetAlbumCover,
+              onSharePhoto: widget.onSharePhoto,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -4797,6 +5407,7 @@ class PhotoGridBody extends StatefulWidget {
   final Future<void> Function(List<PhotoItem> photos, String albumId)? onBulkAssignAlbum;
   final Future<void> Function(List<PhotoItem> photos)? onBulkDeletePhotos;
   final Future<void> Function(PhotoItem photo)? onSetAlbumCover;
+  final void Function(PhotoItem photo)? onSharePhoto;
 
   const PhotoGridBody({
     super.key,
@@ -4814,6 +5425,7 @@ class PhotoGridBody extends StatefulWidget {
     this.onBulkAssignAlbum,
     this.onBulkDeletePhotos,
     this.onSetAlbumCover,
+    this.onSharePhoto,
   });
 
   @override
@@ -5091,66 +5703,68 @@ class _PhotoGridBodyState extends State<PhotoGridBody> {
                         visualDensity: VisualDensity.compact,
                         onSelected: (v) => setState(() => _filterLikedOnly = v),
                       ),
-                      const SizedBox(width: 6),
-                      PopupMenuButton<int>(
-                        tooltip: 'Filtrer par étoiles',
-                        onSelected: (v) => setState(() => _filterMinRating = v),
-                        itemBuilder: (_) => const [
-                          PopupMenuItem(value: 0, child: Text('Toutes les notes')),
-                          PopupMenuItem(value: 1, child: Text('★ 1+ étoile')),
-                          PopupMenuItem(value: 2, child: Text('★★ 2+ étoiles')),
-                          PopupMenuItem(value: 3, child: Text('★★★ 3+ étoiles')),
-                          PopupMenuItem(value: 4, child: Text('★★★★ 4+ étoiles')),
-                          PopupMenuItem(value: 5, child: Text('★★★★★ 5 étoiles')),
-                        ],
-                        child: Chip(
-                          avatar: const Icon(Icons.star_rounded, size: 15, color: Color(0xFFF59E0B)),
-                          label: Text(
-                            _filterMinRating == 0 ? 'Note' : '★ $_filterMinRating+',
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              fontWeight: _filterMinRating > 0 ? FontWeight.bold : FontWeight.w500,
-                              color: _filterMinRating > 0 ? const Color(0xFFB45309) : const Color(0xFF475569),
+                      if (widget.ratingsByPhotoId != null) ...[
+                        const SizedBox(width: 6),
+                        PopupMenuButton<int>(
+                          tooltip: 'Filtrer par étoiles',
+                          onSelected: (v) => setState(() => _filterMinRating = v),
+                          itemBuilder: (_) => const [
+                            PopupMenuItem(value: 0, child: Text('Toutes les notes')),
+                            PopupMenuItem(value: 1, child: Text('★ 1+ étoile')),
+                            PopupMenuItem(value: 2, child: Text('★★ 2+ étoiles')),
+                            PopupMenuItem(value: 3, child: Text('★★★ 3+ étoiles')),
+                            PopupMenuItem(value: 4, child: Text('★★★★ 4+ étoiles')),
+                            PopupMenuItem(value: 5, child: Text('★★★★★ 5 étoiles')),
+                          ],
+                          child: Chip(
+                            avatar: const Icon(Icons.star_rounded, size: 15, color: Color(0xFFF59E0B)),
+                            label: Text(
+                              _filterMinRating == 0 ? 'Note' : '★ $_filterMinRating+',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: _filterMinRating > 0 ? FontWeight.bold : FontWeight.w500,
+                                color: _filterMinRating > 0 ? const Color(0xFFB45309) : const Color(0xFF475569),
+                              ),
                             ),
+                            backgroundColor: _filterMinRating > 0
+                                ? const Color(0xFFFEF3C7)
+                                : const Color(0xFFF6EFE2),
+                            visualDensity: VisualDensity.compact,
                           ),
-                          backgroundColor: _filterMinRating > 0
-                              ? const Color(0xFFFEF3C7)
-                              : const Color(0xFFF6EFE2),
-                          visualDensity: VisualDensity.compact,
                         ),
-                      ),
-                      const SizedBox(width: 6),
-                      PopupMenuButton<PhotoFlagStatus?>(
-                        tooltip: 'Filtrer par statut',
-                        onSelected: (v) => setState(() => _filterStatus = v),
-                        itemBuilder: (_) => const [
-                          PopupMenuItem(value: null, child: Text('Tous les statuts')),
-                          PopupMenuItem(value: PhotoFlagStatus.pick, child: Text('✓ Validées')),
-                          PopupMenuItem(value: PhotoFlagStatus.neutral, child: Text('○ Neutres')),
-                          PopupMenuItem(value: PhotoFlagStatus.reject, child: Text('✕ Rejetées')),
-                        ],
-                        child: Chip(
-                          avatar: Icon(
-                            _filterStatus == PhotoFlagStatus.pick
-                                ? Icons.check_circle
-                                : (_filterStatus == PhotoFlagStatus.reject ? Icons.cancel : Icons.flag_outlined),
-                            size: 15,
-                            color: _filterStatus == PhotoFlagStatus.pick
-                                ? const Color(0xFF10B981)
-                                : (_filterStatus == PhotoFlagStatus.reject ? const Color(0xFFEF4444) : const Color(0xFF64748B)),
+                        const SizedBox(width: 6),
+                        PopupMenuButton<PhotoFlagStatus?>(
+                          tooltip: 'Filtrer par statut',
+                          onSelected: (v) => setState(() => _filterStatus = v),
+                          itemBuilder: (_) => const [
+                            PopupMenuItem(value: null, child: Text('Tous les statuts')),
+                            PopupMenuItem(value: PhotoFlagStatus.pick, child: Text('✓ Validées')),
+                            PopupMenuItem(value: PhotoFlagStatus.neutral, child: Text('○ Neutres')),
+                            PopupMenuItem(value: PhotoFlagStatus.reject, child: Text('✕ Rejetées')),
+                          ],
+                          child: Chip(
+                            avatar: Icon(
+                              _filterStatus == PhotoFlagStatus.pick
+                                  ? Icons.check_circle
+                                  : (_filterStatus == PhotoFlagStatus.reject ? Icons.cancel : Icons.flag_outlined),
+                              size: 15,
+                              color: _filterStatus == PhotoFlagStatus.pick
+                                  ? const Color(0xFF10B981)
+                                  : (_filterStatus == PhotoFlagStatus.reject ? const Color(0xFFEF4444) : const Color(0xFF64748B)),
+                            ),
+                            label: Text(
+                              _filterStatus == null
+                                  ? 'Statut'
+                                  : (_filterStatus == PhotoFlagStatus.pick
+                                      ? 'Validées'
+                                      : (_filterStatus == PhotoFlagStatus.reject ? 'Rejetées' : 'Neutres')),
+                              style: const TextStyle(fontSize: 11.5, color: Color(0xFF475569)),
+                            ),
+                            backgroundColor: const Color(0xFFF6EFE2),
+                            visualDensity: VisualDensity.compact,
                           ),
-                          label: Text(
-                            _filterStatus == null
-                                ? 'Statut'
-                                : (_filterStatus == PhotoFlagStatus.pick
-                                    ? 'Validées'
-                                    : (_filterStatus == PhotoFlagStatus.reject ? 'Rejetées' : 'Neutres')),
-                            style: const TextStyle(fontSize: 11.5, color: Color(0xFF475569)),
-                          ),
-                          backgroundColor: const Color(0xFFF6EFE2),
-                          visualDensity: VisualDensity.compact,
                         ),
-                      ),
+                      ],
                       if (hasActiveFilter) ...[
                         const SizedBox(width: 6),
                         ActionChip(
@@ -5407,12 +6021,16 @@ class _PhotoGridBodyState extends State<PhotoGridBody> {
           currentUserEmail: widget.currentUserEmail,
           onToggleLike: widget.onToggleLike,
           onUpdateRating: widget.onUpdateRating,
+          onSharePhoto: widget.onSharePhoto,
         ),
       ),
     );
   }
 
   Widget _buildRatingAndStatusBar(PhotoItem photo, void Function(VoidCallback) setInnerState) {
+    if (widget.ratingsByPhotoId == null || widget.onUpdateRating == null) {
+      return const SizedBox.shrink();
+    }
     final current = widget.ratingsByPhotoId?[photo.id] ?? const PhotoRatingRecord();
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
@@ -5743,6 +6361,23 @@ class _PhotoGridBodyState extends State<PhotoGridBody> {
                     ],
                   ),
                   const SizedBox(height: 10),
+                  if (widget.onSharePhoto != null) ...[
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: const Color(0xFF7C3AED),
+                        side: const BorderSide(color: Color(0xFF7C3AED)),
+                        padding: const EdgeInsets.symmetric(vertical: 11),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      ),
+                      icon: const Icon(Icons.share_rounded, size: 17),
+                      label: const Text("Partager cette photo", style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+                      onPressed: () {
+                        Navigator.of(dialogCtx).pop();
+                        widget.onSharePhoto!(photo);
+                      },
+                    ),
+                    const SizedBox(height: 10),
+                  ],
                   if (widget.onSetAlbumCover != null && !photo.isVideo) ...[
                     OutlinedButton.icon(
                       style: OutlinedButton.styleFrom(
@@ -6061,6 +6696,23 @@ class _PhotoGridBodyState extends State<PhotoGridBody> {
                   ],
                 ),
                 const SizedBox(height: 10),
+                if (widget.onSharePhoto != null) ...[
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: const Color(0xFF7C3AED),
+                      side: const BorderSide(color: Color(0xFF7C3AED)),
+                      padding: const EdgeInsets.symmetric(vertical: 11),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    icon: const Icon(Icons.share_rounded, size: 17),
+                    label: const Text("Partager cette photo", style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                    onPressed: () {
+                      Navigator.of(context).pop();
+                      widget.onSharePhoto!(photo);
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                ],
                 if (widget.onSetAlbumCover != null && !photo.isVideo) ...[
                   OutlinedButton.icon(
                     style: OutlinedButton.styleFrom(
@@ -6590,6 +7242,7 @@ class _FullScreenPhotoViewer extends StatefulWidget {
   final String? currentUserEmail;
   final Future<void> Function(PhotoItem photo)? onToggleLike;
   final Future<void> Function(PhotoItem photo, int rating, PhotoFlagStatus status)? onUpdateRating;
+  final void Function(PhotoItem photo)? onSharePhoto;
 
   const _FullScreenPhotoViewer({
     required this.photos,
@@ -6601,6 +7254,7 @@ class _FullScreenPhotoViewer extends StatefulWidget {
     this.currentUserEmail,
     this.onToggleLike,
     this.onUpdateRating,
+    this.onSharePhoto,
   });
 
   @override
@@ -6649,6 +7303,53 @@ class _FullScreenPhotoViewerState extends State<_FullScreenPhotoViewer> {
           ],
         ),
         actions: [
+          if (widget.onSharePhoto != null)
+            IconButton(
+              tooltip: 'Partager cette photo',
+              icon: const Icon(Icons.share_rounded, color: Color(0xFFA78BFA)),
+              onPressed: () => widget.onSharePhoto!(currentPhoto),
+            ),
+          PopupMenuButton<String>(
+            tooltip: 'Télécharger',
+            icon: const Icon(Icons.download_rounded, color: Color(0xFF38BDF8)),
+            onSelected: (val) {
+              if (val == 'light' && currentPhoto.largePreviewUrl != null) {
+                widget.onLaunchDrive(context, currentPhoto.largePreviewUrl!);
+              } else {
+                final hdUrl = currentPhoto.driveId != null && !currentPhoto.isVideo
+                    ? 'https://drive.google.com/uc?export=download&id=${currentPhoto.driveId}'
+                    : driveUrl;
+                widget.onLaunchDrive(context, hdUrl);
+              }
+            },
+            itemBuilder: (_) => [
+              if (!currentPhoto.isVideo && currentPhoto.largePreviewUrl != null)
+                const PopupMenuItem(
+                  value: 'light',
+                  child: Row(
+                    children: [
+                      Icon(Icons.photo_size_select_large_rounded, size: 18, color: Color(0xFF0EA5E9)),
+                      SizedBox(width: 8),
+                      Text('Télécharger Light'),
+                    ],
+                  ),
+                ),
+              PopupMenuItem(
+                value: 'hd',
+                child: Row(
+                  children: [
+                    Icon(
+                      currentPhoto.isVideo ? Icons.play_circle_outline : Icons.hd_rounded,
+                      size: 18,
+                      color: const Color(0xFFF97316),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(currentPhoto.isVideo ? 'Lire la vidéo HD' : 'Télécharger HD originale'),
+                  ],
+                ),
+              ),
+            ],
+          ),
           TextButton.icon(
             style: TextButton.styleFrom(foregroundColor: const Color(0xFF22D3EE)),
             onPressed: () => widget.onLaunchDrive(context, driveUrl),
@@ -6776,64 +7477,60 @@ class _FullScreenPhotoViewerState extends State<_FullScreenPhotoViewer> {
                               ),
                               const SizedBox(width: 8),
                             ],
-                            for (int star = 1; star <= 5; star++)
-                              InkWell(
-                                onTap: widget.onUpdateRating == null
-                                    ? null
-                                    : () async {
-                                        final next = rateRec.rating == star ? 0 : star;
-                                        await widget.onUpdateRating!(currentPhoto, next, rateRec.status);
-                                        if (mounted) setState(() {});
-                                      },
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
-                                  child: Icon(
-                                    star <= rateRec.rating ? Icons.star_rounded : Icons.star_border_rounded,
-                                    color: star <= rateRec.rating ? const Color(0xFFFBBF24) : Colors.white54,
-                                    size: 22,
+                            if (widget.onUpdateRating != null) ...[
+                              for (int star = 1; star <= 5; star++)
+                                InkWell(
+                                  onTap: () async {
+                                    final next = rateRec.rating == star ? 0 : star;
+                                    await widget.onUpdateRating!(currentPhoto, next, rateRec.status);
+                                    if (mounted) setState(() {});
+                                  },
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
+                                    child: Icon(
+                                      star <= rateRec.rating ? Icons.star_rounded : Icons.star_border_rounded,
+                                      color: star <= rateRec.rating ? const Color(0xFFFBBF24) : Colors.white54,
+                                      size: 22,
+                                    ),
                                   ),
                                 ),
+                              const SizedBox(width: 8),
+                              IconButton(
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints(),
+                                tooltip: 'Validée',
+                                icon: Icon(
+                                  Icons.check_circle,
+                                  size: 20,
+                                  color: rateRec.status == PhotoFlagStatus.pick ? const Color(0xFF10B981) : Colors.white54,
+                                ),
+                                onPressed: () async {
+                                  final next = rateRec.status == PhotoFlagStatus.pick
+                                      ? PhotoFlagStatus.neutral
+                                      : PhotoFlagStatus.pick;
+                                  await widget.onUpdateRating!(currentPhoto, rateRec.rating, next);
+                                  if (mounted) setState(() {});
+                                },
                               ),
-                            const SizedBox(width: 8),
-                            IconButton(
-                              padding: EdgeInsets.zero,
-                              constraints: const BoxConstraints(),
-                              tooltip: 'Validée',
-                              icon: Icon(
-                                Icons.check_circle,
-                                size: 20,
-                                color: rateRec.status == PhotoFlagStatus.pick ? const Color(0xFF10B981) : Colors.white54,
+                              const SizedBox(width: 6),
+                              IconButton(
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints(),
+                                tooltip: 'Rejetée',
+                                icon: Icon(
+                                  Icons.cancel,
+                                  size: 20,
+                                  color: rateRec.status == PhotoFlagStatus.reject ? const Color(0xFFEF4444) : Colors.white54,
+                                ),
+                                onPressed: () async {
+                                  final next = rateRec.status == PhotoFlagStatus.reject
+                                      ? PhotoFlagStatus.neutral
+                                      : PhotoFlagStatus.reject;
+                                  await widget.onUpdateRating!(currentPhoto, rateRec.rating, next);
+                                  if (mounted) setState(() {});
+                                },
                               ),
-                              onPressed: widget.onUpdateRating == null
-                                  ? null
-                                  : () async {
-                                      final next = rateRec.status == PhotoFlagStatus.pick
-                                          ? PhotoFlagStatus.neutral
-                                          : PhotoFlagStatus.pick;
-                                      await widget.onUpdateRating!(currentPhoto, rateRec.rating, next);
-                                      if (mounted) setState(() {});
-                                    },
-                            ),
-                            const SizedBox(width: 6),
-                            IconButton(
-                              padding: EdgeInsets.zero,
-                              constraints: const BoxConstraints(),
-                              tooltip: 'Rejetée',
-                              icon: Icon(
-                                Icons.cancel,
-                                size: 20,
-                                color: rateRec.status == PhotoFlagStatus.reject ? const Color(0xFFEF4444) : Colors.white54,
-                              ),
-                              onPressed: widget.onUpdateRating == null
-                                  ? null
-                                  : () async {
-                                      final next = rateRec.status == PhotoFlagStatus.reject
-                                          ? PhotoFlagStatus.neutral
-                                          : PhotoFlagStatus.reject;
-                                      await widget.onUpdateRating!(currentPhoto, rateRec.rating, next);
-                                      if (mounted) setState(() {});
-                                    },
-                            ),
+                            ],
                           ],
                         ),
                       );
