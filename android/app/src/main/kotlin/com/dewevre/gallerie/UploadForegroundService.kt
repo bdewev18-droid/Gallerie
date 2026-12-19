@@ -19,6 +19,7 @@ class UploadForegroundService : Service() {
         const val DONE_CHANNEL_ID = "gallerie_upload_done_channel"
         const val NOTIF_ID = 4201
         const val DONE_NOTIF_ID = 4202
+        const val DUPLICATE_NOTIF_ID = 4203
 
         const val ACTION_START = "com.dewevre.gallerie.UPLOAD_START"
         const val ACTION_UPDATE = "com.dewevre.gallerie.UPLOAD_UPDATE"

@@ -1,6 +1,6 @@
 {
-  "version": "1.0.33",
-  "buildNumber": 34,
+  "version": "1.0.34",
+  "buildNumber": 35,
   "apkUrl": "https://github.com/bdewev18-droid/Gallerie/releases/latest/download/app-release.apk",
-  "releaseNotes": "v1.0.33 : Upload en tâche de fond fiable pour gros lots (200+ photos) sans crash mémoire, streaming Google Drive resumable, notification Android de progression, pause/reprise et retry automatique."
+  "releaseNotes": "v1.0.34 : Options de mise en page, tri et filtres dans l'album en cours (voyage actif), et détection automatique des doublons à l'upload avec notification détaillée (nombre + noms des fichiers)."
 }

@@ -201,6 +201,7 @@ class _UploadQueueDetailsSheet extends StatelessWidget {
       listenable: queue,
       builder: (context, _) {
         final tasks = queue.tasks;
+        final duplicates = queue.lastDuplicateFilenames;
         final done = queue.doneCount;
         final failed = queue.failedCount;
         final pending = queue.remainingCount;
@@ -235,7 +236,7 @@ class _UploadQueueDetailsSheet extends StatelessWidget {
                               style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Color(0xFF1E293B)),
                             ),
                             Text(
-                              '$done envoyé(s) · $pending en attente · $failed échec(s) (sur $total)',
+                              '$done envoyé(s) · $pending en attente · $failed échec(s) (sur $total)${duplicates.isNotEmpty ? ' · ${duplicates.length} doublon(s) ignoré(s)' : ''}',
                               style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
                             ),
                           ],
@@ -286,6 +287,42 @@ class _UploadQueueDetailsSheet extends StatelessWidget {
                     ],
                   ),
                 ),
+                if (duplicates.isNotEmpty)
+                  Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFFFBEB),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: const Color(0xFFFCD34D)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(Icons.content_copy_rounded, size: 16, color: Color(0xFFD97706)),
+                            const SizedBox(width: 6),
+                            Text(
+                              '${duplicates.length} doublon(s) détecté(s) et ignoré(s)',
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.bold,
+                                color: Color(0xFF92400E),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          duplicates.take(10).join(', ') +
+                              (duplicates.length > 10 ? '… (+${duplicates.length - 10})' : ''),
+                          style: const TextStyle(fontSize: 11.5, color: Color(0xFF78350F)),
+                        ),
+                      ],
+                    ),
+                  ),
                 const Divider(height: 1),
                 Expanded(
                   child: tasks.isEmpty

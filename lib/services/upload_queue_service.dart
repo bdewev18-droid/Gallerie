@@ -9,6 +9,18 @@ import 'cloud_sync_service.dart';
 
 enum UploadTaskStatus { pending, uploading, done, failed }
 
+class UploadEnqueueResult {
+  final int queuedCount;
+  final List<String> duplicateFilenames;
+
+  const UploadEnqueueResult({
+    required this.queuedCount,
+    this.duplicateFilenames = const [],
+  });
+
+  bool get hasDuplicates => duplicateFilenames.isNotEmpty;
+}
+
 class UploadTaskItem {
   final String id;
   final String filename;
@@ -107,6 +119,7 @@ class UploadQueueService extends ChangeNotifier {
 
   final List<UploadTaskItem> _tasks = [];
   final List<void Function(CustomPhotoRecord rec)> _recordListeners = [];
+  final List<String> _lastDuplicateFilenames = [];
 
   bool _initialized = false;
   bool _isRunning = false;
@@ -119,6 +132,8 @@ class UploadQueueService extends ChangeNotifier {
   int _photoIdSeed = 0;
 
   List<UploadTaskItem> get tasks => List.unmodifiable(_tasks);
+  List<String> get lastDuplicateFilenames => List.unmodifiable(_lastDuplicateFilenames);
+  int get duplicateCount => _lastDuplicateFilenames.length;
   bool get isRunning => _isRunning;
   bool get isPaused => _isPaused;
   String get currentFilename => _currentFilename;
@@ -215,9 +230,31 @@ class UploadQueueService extends ChangeNotifier {
     }
   }
 
+  static String normalizeFilename(String name) => name.trim().toLowerCase();
+
+  /// Filtre une liste de noms de fichiers entrants par rapport à un ensemble de noms normalisés existants.
+  /// Retourne la liste des doublons détectés (y compris les doublons au sein du lot entrant).
+  static List<String> detectDuplicateFilenames({
+    required List<String> incomingFilenames,
+    required Set<String> existingNormalizedNames,
+  }) {
+    final seen = <String>{...existingNormalizedNames};
+    final duplicates = <String>[];
+    for (final name in incomingFilenames) {
+      final norm = normalizeFilename(name);
+      if (norm.isEmpty) continue;
+      if (seen.contains(norm)) {
+        duplicates.add(name);
+      } else {
+        seen.add(norm);
+      }
+    }
+    return duplicates;
+  }
+
   /// Ajoute des fichiers sélectionnés dans la file d'attente et démarre le traitement en tâche de fond.
-  /// Retourne le nombre de fichiers effectivement ajoutés.
-  Future<int> enqueuePlatformFiles({
+  /// Détecte automatiquement les doublons par rapport à l'album cible, la file active et le lot lui-même.
+  Future<UploadEnqueueResult> enqueuePlatformFiles({
     required List<PlatformFile> files,
     required String albumId,
     required String albumName,
@@ -225,16 +262,54 @@ class UploadQueueService extends ChangeNotifier {
     String? countryName,
     required String addedByName,
     String? addedByEmail,
+    Set<String> existingFilenames = const {},
   }) async {
-    if (files.isEmpty) return 0;
+    if (files.isEmpty) return const UploadEnqueueResult(queuedCount: 0);
 
     // Si le lot précédent était complètement terminé, on nettoie l'ancien lot pour repartir proprement
     if (!hasPendingOrRunning && failedCount == 0 && _tasks.isNotEmpty) {
       _tasks.clear();
+      _lastDuplicateFilenames.clear();
     }
 
     // Demande permission notification Android 13+ (non bloquant)
     await _requestNotificationPermission();
+
+    // Ensemble des noms déjà présents dans l'album cible + déjà dans la file active pour cet album
+    final knownNames = <String>{
+      for (final n in existingFilenames) normalizeFilename(n),
+      for (final t in _tasks)
+        if (t.albumId == albumId && t.status != UploadTaskStatus.failed) normalizeFilename(t.filename),
+    };
+
+    final duplicates = <String>[];
+    final toEnqueue = <PlatformFile>[];
+    for (final f in files) {
+      final path = kIsWeb ? null : f.path;
+      final webBytes = kIsWeb ? f.bytes : null;
+      if ((path == null || path.isEmpty) && webBytes == null) {
+        continue;
+      }
+      final norm = normalizeFilename(f.name);
+      if (norm.isNotEmpty && knownNames.contains(norm)) {
+        duplicates.add(f.name);
+        continue;
+      }
+      if (norm.isNotEmpty) {
+        knownNames.add(norm);
+      }
+      toEnqueue.add(f);
+    }
+
+    if (duplicates.isNotEmpty) {
+      _lastDuplicateFilenames.addAll(duplicates);
+      unawaited(_showDuplicateNotification(duplicates, albumName));
+    }
+
+    if (toEnqueue.isEmpty) {
+      notifyListeners();
+      return UploadEnqueueResult(queuedCount: 0, duplicateFilenames: duplicates);
+    }
 
     // Vérifier / préparer la session Google Drive une seule fois avant de lancer le lot
     final hasAuth = await CloudSyncService.ensureGoogleDriveAuth();
@@ -246,22 +321,10 @@ class UploadQueueService extends ChangeNotifier {
 
     int added = 0;
     final nowMs = DateTime.now().millisecondsSinceEpoch;
-    for (int i = 0; i < files.length; i++) {
-      final f = files[i];
+    for (int i = 0; i < toEnqueue.length; i++) {
+      final f = toEnqueue[i];
       final path = kIsWeb ? null : f.path;
       final webBytes = kIsWeb ? f.bytes : null;
-      if ((path == null || path.isEmpty) && webBytes == null) {
-        continue;
-      }
-
-      // Anti-doublon dans la file active
-      if (path != null &&
-          _tasks.any((t) =>
-              t.filePath == path &&
-              t.albumId == albumId &&
-              (t.status == UploadTaskStatus.pending || t.status == UploadTaskStatus.uploading))) {
-        continue;
-      }
 
       final isVid = isVideoFilename(f.name);
       final mime = mimeTypeForFilename(f.name);
@@ -285,7 +348,9 @@ class UploadQueueService extends ChangeNotifier {
       added++;
     }
 
-    if (added == 0) return 0;
+    if (added == 0) {
+      return UploadEnqueueResult(queuedCount: 0, duplicateFilenames: duplicates);
+    }
 
     _bannerDismissed = false;
     _isPaused = false;
@@ -294,7 +359,7 @@ class UploadQueueService extends ChangeNotifier {
     notifyListeners();
 
     unawaited(_startProcessing());
-    return added;
+    return UploadEnqueueResult(queuedCount: added, duplicateFilenames: duplicates);
   }
 
   void pause({String? reason}) {
@@ -360,6 +425,7 @@ class UploadQueueService extends ChangeNotifier {
     if (hasPendingOrRunning) return;
     _bannerDismissed = true;
     _tasks.clear();
+    _lastDuplicateFilenames.clear();
     unawaited(_persistQueue());
     notifyListeners();
   }
@@ -565,5 +631,18 @@ class UploadQueueService extends ChangeNotifier {
       });
     } catch (_) {}
     _serviceStarted = false;
+  }
+
+  Future<void> _showDuplicateNotification(List<String> filenames, String albumName) async {
+    if (!_isAndroid || filenames.isEmpty) return;
+    try {
+      await _channel.invokeMethod('showDuplicateNotification', {
+        'count': filenames.length,
+        'filenames': filenames,
+        'albumName': albumName,
+      });
+    } catch (e) {
+      debugPrint('UploadQueueService showDuplicateNotification error: $e');
+    }
   }
 }

@@ -22,8 +22,8 @@ import 'widgets/viewer_management_screen.dart';
 import 'widgets/world_map_tab.dart';
 import 'widgets/world_wonders.dart';
 
-const int appBuildNumber = 34;
-const String appVersionLabel = "1.0.33";
+const int appBuildNumber = 35;
+const String appVersionLabel = "1.0.34";
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -1866,7 +1866,11 @@ class _HomeScreenState extends State<HomeScreen> {
           currentUserEmail: _auth.email,
           gdriveUrl: _gdriveUrl,
           onUploadSelectedFiles: (files, onProgress) async {
-            await UploadQueueService.instance.enqueuePlatformFiles(
+            final existingNames = _allPhotos
+                .where((p) => p.albums.contains(_kCollabTripAlbumId))
+                .map((p) => p.filename)
+                .toSet();
+            final res = await UploadQueueService.instance.enqueuePlatformFiles(
               files: files,
               albumId: _kCollabTripAlbumId,
               albumName: trip.title,
@@ -1874,8 +1878,10 @@ class _HomeScreenState extends State<HomeScreen> {
               countryName: trip.countryName,
               addedByName: _auth.isSignedIn ? _auth.shortLabel : 'Invité',
               addedByEmail: _auth.email,
+              existingFilenames: existingNames,
             );
             onProgress(files.length, files.length);
+            return res;
           },
           onAddViaLink: () => _showAddPhotoDialog(defaultAlbumId: _kCollabTripAlbumId),
           onTerminateTrip: () async {
@@ -4177,7 +4183,11 @@ class _HomeScreenState extends State<HomeScreen> {
 
     final effectiveIso = _getEffectiveCountryIsoForNode(node.id);
     final countryName = effectiveIso != null ? kCountriesByIso[effectiveIso]?.nameFr : null;
-    final queuedCount = await UploadQueueService.instance.enqueuePlatformFiles(
+    final existingNames = _allPhotos
+        .where((p) => p.albums.contains(node.id))
+        .map((p) => p.filename)
+        .toSet();
+    final result = await UploadQueueService.instance.enqueuePlatformFiles(
       files: picked.files,
       albumId: node.id,
       albumName: node.name,
@@ -4185,17 +4195,10 @@ class _HomeScreenState extends State<HomeScreen> {
       countryName: countryName,
       addedByName: _auth.isSignedIn ? _auth.shortLabel : 'Invité',
       addedByEmail: _auth.email,
+      existingFilenames: existingNames,
     );
-    if (queuedCount > 0 && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          backgroundColor: const Color(0xFF0F172A),
-          content: Text(
-            '📤 $queuedCount média(s) ajouté(s) à la file d\'envoi en tâche de fond !',
-            style: const TextStyle(color: Colors.white),
-          ),
-        ),
-      );
+    if (mounted) {
+      await _showUploadEnqueueFeedback(context, result, node.name);
     }
     return const [];
   }
@@ -8564,14 +8567,143 @@ class _ZoomablePhotoPageState extends State<_ZoomablePhotoPage> {
   }
 }
 
+Future<void> _showDuplicatesDialog(
+  BuildContext context,
+  List<String> duplicates,
+  String albumName,
+) async {
+  await showDialog<void>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      backgroundColor: Colors.white,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+      title: Row(
+        children: [
+          const Icon(Icons.content_copy_rounded, color: Color(0xFFD97706)),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              '${duplicates.length} doublon(s) détecté(s)',
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Color(0xFF1E293B)),
+            ),
+          ),
+        ],
+      ),
+      content: SizedBox(
+        width: double.maxFinite,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Ces fichiers existent déjà dans « $albumName » (ou étaient en double dans votre sélection) et n\'ont pas été renvoyés :',
+              style: const TextStyle(fontSize: 12.5, color: Color(0xFF475569)),
+            ),
+            const SizedBox(height: 10),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 260),
+              child: ListView.separated(
+                shrinkWrap: true,
+                itemCount: duplicates.length,
+                separatorBuilder: (_, _) => const Divider(height: 1),
+                itemBuilder: (_, idx) => Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.image_outlined, size: 16, color: Color(0xFFD97706)),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          duplicates[idx],
+                          style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500, color: Color(0xFF1E293B)),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        FilledButton(
+          style: FilledButton.styleFrom(backgroundColor: const Color(0xFFF97316)),
+          onPressed: () => Navigator.of(ctx).pop(),
+          child: const Text('Compris'),
+        ),
+      ],
+    ),
+  );
+}
+
+Future<void> _showUploadEnqueueFeedback(
+  BuildContext context,
+  UploadEnqueueResult result,
+  String albumName,
+) async {
+  if (!context.mounted) return;
+  if (result.hasDuplicates) {
+    final dupCount = result.duplicateFilenames.length;
+    final preview = result.duplicateFilenames.take(3).join(', ') +
+        (dupCount > 3 ? '… (+${dupCount - 3})' : '');
+    final msg = result.queuedCount > 0
+        ? '📤 ${result.queuedCount} envoyé(s) · ⚠️ $dupCount doublon(s) ignoré(s) : $preview'
+        : '⚠️ $dupCount doublon(s) détecté(s) et ignoré(s) : $preview';
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        backgroundColor: const Color(0xFF0F172A),
+        duration: const Duration(seconds: 6),
+        content: Text(msg, style: const TextStyle(color: Colors.white, fontSize: 12.5)),
+        action: SnackBarAction(
+          label: 'Voir liste',
+          textColor: const Color(0xFFFBBF24),
+          onPressed: () {
+            final navCtx = GallerieApp.navigatorKey.currentContext;
+            if (navCtx != null && navCtx.mounted) {
+              _showDuplicatesDialog(navCtx, result.duplicateFilenames, albumName);
+            }
+          },
+        ),
+      ),
+    );
+    if (result.queuedCount == 0 && context.mounted) {
+      await _showDuplicatesDialog(context, result.duplicateFilenames, albumName);
+    }
+    return;
+  }
+
+  if (result.queuedCount > 0) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        backgroundColor: const Color(0xFF0F172A),
+        content: Text(
+          '📤 ${result.queuedCount} média(s) ajouté(s) à la file d\'envoi en tâche de fond !',
+          style: const TextStyle(color: Colors.white),
+        ),
+      ),
+    );
+  }
+}
+
+enum _TripLayoutMode { byDay, gridCompact, gridStandard, gridLarge, list }
+
+enum _TripSortMode { dateDesc, dateAsc, nameAsc, nameDesc, authorAsc }
+
+enum _TripMediaFilter { all, photosOnly, videosOnly }
+
 class _ActiveTripScreen extends StatefulWidget {
   final ActiveTripConfig trip;
   final List<PhotoItem> Function() getTripMedia;
   final String currentUserName;
   final String? currentUserEmail;
   final String gdriveUrl;
-  final Future<void> Function(List<PlatformFile> files, void Function(int done, int total) onProgress)
-      onUploadSelectedFiles;
+  final Future<UploadEnqueueResult> Function(
+    List<PlatformFile> files,
+    void Function(int done, int total) onProgress,
+  ) onUploadSelectedFiles;
   final Future<void> Function() onAddViaLink;
   final Future<void> Function() onTerminateTrip;
   final Future<void> Function(List<PhotoItem> photos) onBulkDeleteTripPhotos;
@@ -8601,6 +8733,11 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
   bool _isSelectionMode = false;
   final Set<int> _selectedIds = {};
 
+  _TripLayoutMode _layoutMode = _TripLayoutMode.byDay;
+  _TripSortMode _sortMode = _TripSortMode.dateDesc;
+  _TripMediaFilter _mediaFilter = _TripMediaFilter.all;
+  String? _selectedAuthor;
+
   @override
   void initState() {
     super.initState();
@@ -8616,6 +8753,75 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
   void _onTripPhotoUploaded(CustomPhotoRecord rec) {
     if (!mounted) return;
     setState(() {});
+  }
+
+  String _sortLabel(_TripSortMode mode) {
+    switch (mode) {
+      case _TripSortMode.dateDesc:
+        return 'Date (récent → ancien)';
+      case _TripSortMode.dateAsc:
+        return 'Date (ancien → récent)';
+      case _TripSortMode.nameAsc:
+        return 'Nom (A → Z)';
+      case _TripSortMode.nameDesc:
+        return 'Nom (Z → A)';
+      case _TripSortMode.authorAsc:
+        return 'Auteur (A → Z)';
+    }
+  }
+
+  String _layoutLabel(_TripLayoutMode mode) {
+    switch (mode) {
+      case _TripLayoutMode.byDay:
+        return 'Par jour';
+      case _TripLayoutMode.gridCompact:
+        return 'Grille compacte';
+      case _TripLayoutMode.gridStandard:
+        return 'Grille standard';
+      case _TripLayoutMode.gridLarge:
+        return 'Grille grande';
+      case _TripLayoutMode.list:
+        return 'Liste';
+    }
+  }
+
+  IconData _layoutIcon(_TripLayoutMode mode) {
+    switch (mode) {
+      case _TripLayoutMode.byDay:
+        return Icons.calendar_view_day_rounded;
+      case _TripLayoutMode.gridCompact:
+        return Icons.grid_on_rounded;
+      case _TripLayoutMode.gridStandard:
+        return Icons.grid_view_rounded;
+      case _TripLayoutMode.gridLarge:
+        return Icons.view_agenda_outlined;
+      case _TripLayoutMode.list:
+        return Icons.view_list_rounded;
+    }
+  }
+
+  int _comparePhotos(PhotoItem a, PhotoItem b) {
+    switch (_sortMode) {
+      case _TripSortMode.dateDesc:
+        final ka = a.captureDate.isNotEmpty ? a.captureDate : a.dateFolder;
+        final kb = b.captureDate.isNotEmpty ? b.captureDate : b.dateFolder;
+        final c = kb.compareTo(ka);
+        return c != 0 ? c : b.id.compareTo(a.id);
+      case _TripSortMode.dateAsc:
+        final ka = a.captureDate.isNotEmpty ? a.captureDate : a.dateFolder;
+        final kb = b.captureDate.isNotEmpty ? b.captureDate : b.dateFolder;
+        final c = ka.compareTo(kb);
+        return c != 0 ? c : a.id.compareTo(b.id);
+      case _TripSortMode.nameAsc:
+        return a.filename.toLowerCase().compareTo(b.filename.toLowerCase());
+      case _TripSortMode.nameDesc:
+        return b.filename.toLowerCase().compareTo(a.filename.toLowerCase());
+      case _TripSortMode.authorAsc:
+        final aa = (a.addedByName ?? 'Famille').toLowerCase();
+        final ab = (b.addedByName ?? 'Famille').toLowerCase();
+        final c = aa.compareTo(ab);
+        return c != 0 ? c : a.filename.toLowerCase().compareTo(b.filename.toLowerCase());
+    }
   }
 
   Future<bool> _confirmWifiBeforeUpload() async {
@@ -8685,7 +8891,7 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
     });
 
     try {
-      await widget.onUploadSelectedFiles(picked.files, (done, total) {
+      final result = await widget.onUploadSelectedFiles(picked.files, (done, total) {
         if (mounted) {
           setState(() {
             _uploadDone = done;
@@ -8694,15 +8900,7 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
         }
       });
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            backgroundColor: const Color(0xFF0F172A),
-            content: Text(
-              '📤 ${picked.files.length} média(s) ajouté(s) à la file d\'envoi en tâche de fond !',
-              style: const TextStyle(color: Colors.white),
-            ),
-          ),
-        );
+        await _showUploadEnqueueFeedback(context, result, widget.trip.title);
       }
     } catch (e) {
       if (mounted) {
@@ -8797,15 +8995,263 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
     return '$dd/$mm/${dt.year}';
   }
 
+  Widget _buildMediaCard(PhotoItem p, List<PhotoItem> visibleMedia, {bool compact = false}) {
+    final thumb = p.thumbnailUrl;
+    final isSel = _selectedIds.contains(p.id);
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onLongPress: () {
+        setState(() {
+          _isSelectionMode = true;
+          if (isSel) {
+            _selectedIds.remove(p.id);
+          } else {
+            _selectedIds.add(p.id);
+          }
+        });
+      },
+      onTap: () {
+        if (_isSelectionMode) {
+          setState(() {
+            if (isSel) {
+              _selectedIds.remove(p.id);
+              if (_selectedIds.isEmpty) _isSelectionMode = false;
+            } else {
+              _selectedIds.add(p.id);
+            }
+          });
+        } else {
+          widget.onOpenPhoto(p, visibleMedia);
+        }
+      },
+      child: Container(
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: isSel ? const Color(0xFF0EA5E9) : const Color(0xFFEBDDC6),
+            width: isSel ? 2.5 : 1.0,
+          ),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  thumb != null
+                      ? Image.network(thumb, fit: BoxFit.cover)
+                      : const Center(child: Icon(Icons.photo, color: Color(0xFF94A3B8))),
+                  if (p.isVideo)
+                    Positioned(
+                      right: 6,
+                      bottom: 6,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.65),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: const Icon(Icons.play_arrow_rounded, size: 14, color: Colors.white),
+                      ),
+                    ),
+                  if (_isSelectionMode)
+                    Positioned(
+                      top: 6,
+                      left: 6,
+                      child: Container(
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.65),
+                          shape: BoxShape.circle,
+                        ),
+                        child: Icon(
+                          isSel ? Icons.check_circle : Icons.radio_button_unchecked,
+                          size: 20,
+                          color: isSel ? const Color(0xFF0EA5E9) : Colors.white,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            if (!compact)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                child: Row(
+                  children: [
+                    const Icon(Icons.person_outline, size: 12, color: Color(0xFF0EA5E9)),
+                    const SizedBox(width: 4),
+                    Expanded(
+                      child: Text(
+                        p.addedByName ?? 'Famille',
+                        style: const TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w600,
+                          color: Color(0xFF475569),
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMediaListRow(PhotoItem p, List<PhotoItem> visibleMedia, DateTime? tripStart) {
+    final thumb = p.thumbnailUrl;
+    final isSel = _selectedIds.contains(p.id);
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onLongPress: () {
+        setState(() {
+          _isSelectionMode = true;
+          if (isSel) {
+            _selectedIds.remove(p.id);
+          } else {
+            _selectedIds.add(p.id);
+          }
+        });
+      },
+      onTap: () {
+        if (_isSelectionMode) {
+          setState(() {
+            if (isSel) {
+              _selectedIds.remove(p.id);
+              if (_selectedIds.isEmpty) _isSelectionMode = false;
+            } else {
+              _selectedIds.add(p.id);
+            }
+          });
+        } else {
+          widget.onOpenPhoto(p, visibleMedia);
+        }
+      },
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 8),
+        padding: const EdgeInsets.all(8),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: isSel ? const Color(0xFF0EA5E9) : const Color(0xFFEBDDC6),
+            width: isSel ? 2 : 1,
+          ),
+        ),
+        child: Row(
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: SizedBox(
+                width: 68,
+                height: 68,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    thumb != null
+                        ? Image.network(thumb, fit: BoxFit.cover)
+                        : Container(
+                            color: const Color(0xFFF1F5F9),
+                            child: const Icon(Icons.photo, color: Color(0xFF94A3B8)),
+                          ),
+                    if (p.isVideo)
+                      const Center(
+                        child: Icon(Icons.play_circle_fill_rounded, color: Colors.white, size: 26),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    p.filename,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: Color(0xFF1E293B),
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    _formatDayTitle(_dayKey(p), tripStart),
+                    style: const TextStyle(fontSize: 11.5, color: Color(0xFFEA580C), fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 2),
+                  Row(
+                    children: [
+                      const Icon(Icons.person_outline, size: 13, color: Color(0xFF0EA5E9)),
+                      const SizedBox(width: 4),
+                      Text(
+                        p.addedByName ?? 'Famille',
+                        style: const TextStyle(fontSize: 11.5, color: Color(0xFF64748B)),
+                      ),
+                      const SizedBox(width: 10),
+                      Text(
+                        p.isVideo ? 'Vidéo' : 'Photo',
+                        style: const TextStyle(fontSize: 11, color: Color(0xFF94A3B8)),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            if (_isSelectionMode)
+              Icon(
+                isSel ? Icons.check_circle : Icons.radio_button_unchecked,
+                color: isSel ? const Color(0xFF0EA5E9) : const Color(0xFF94A3B8),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final media = widget.getTripMedia();
     final tripStart = DateTime.tryParse(widget.trip.startDate);
+
+    // Liste des auteurs uniques pour le filtre contributeur
+    final authors = media
+        .map((m) => (m.addedByName ?? 'Famille').trim())
+        .where((a) => a.isNotEmpty)
+        .toSet()
+        .toList()
+      ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+    if (_selectedAuthor != null && !authors.contains(_selectedAuthor)) {
+      _selectedAuthor = null;
+    }
+
+    // Application des filtres + tri
+    final visibleMedia = media.where((m) {
+      if (_mediaFilter == _TripMediaFilter.photosOnly && m.isVideo) return false;
+      if (_mediaFilter == _TripMediaFilter.videosOnly && !m.isVideo) return false;
+      if (_selectedAuthor != null && (m.addedByName ?? 'Famille').trim() != _selectedAuthor) {
+        return false;
+      }
+      return true;
+    }).toList()
+      ..sort(_comparePhotos);
+
+    final hasActiveFilter = _mediaFilter != _TripMediaFilter.all || _selectedAuthor != null;
+
     final Map<String, List<PhotoItem>> byDay = {};
-    for (final m in media) {
+    for (final m in visibleMedia) {
       byDay.putIfAbsent(_dayKey(m), () => []).add(m);
     }
-    final dayKeys = byDay.keys.toList()..sort((a, b) => a.compareTo(b));
+    final dayKeys = byDay.keys.toList()
+      ..sort((a, b) => _sortMode == _TripSortMode.dateDesc ? b.compareTo(a) : a.compareTo(b));
 
     return Scaffold(
       appBar: AppBar(
@@ -8839,7 +9285,7 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
           IconButton(
             tooltip: 'Télécharger toutes les photos',
             icon: const Icon(Icons.download_rounded, color: Color(0xFF0EA5E9)),
-            onPressed: () => _downloadAllPhotos(media),
+            onPressed: () => _downloadAllPhotos(visibleMedia),
           ),
           IconButton(
             tooltip: 'Terminer / supprimer ce voyage',
@@ -8864,7 +9310,7 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
                   const SizedBox(width: 12),
                   Expanded(
                     child: Text(
-                      'Envoi vers Google Drive : $_uploadDone / $_uploadTotal...',
+                      'Préparation de l\'envoi : $_uploadDone / $_uploadTotal...',
                       style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Color(0xFF0369A1)),
                     ),
                   ),
@@ -8902,6 +9348,188 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
               ],
             ),
           ),
+          if (media.isNotEmpty)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: const BoxDecoration(
+                color: Colors.white,
+                border: Border(bottom: BorderSide(color: Color(0xFFF1E6D2))),
+              ),
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    // Tri
+                    PopupMenuButton<_TripSortMode>(
+                      tooltip: 'Trier les souvenirs',
+                      onSelected: (mode) => setState(() => _sortMode = mode),
+                      itemBuilder: (_) => _TripSortMode.values
+                          .map(
+                            (mode) => PopupMenuItem(
+                              value: mode,
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    _sortMode == mode ? Icons.check_rounded : Icons.sort_rounded,
+                                    size: 17,
+                                    color: _sortMode == mode ? const Color(0xFFF97316) : const Color(0xFF64748B),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Text(_sortLabel(mode)),
+                                ],
+                              ),
+                            ),
+                          )
+                          .toList(),
+                      child: Chip(
+                        avatar: const Icon(Icons.sort_rounded, size: 15, color: Color(0xFFF97316)),
+                        label: Text(
+                          _sortLabel(_sortMode),
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFF9A3412),
+                          ),
+                        ),
+                        backgroundColor: const Color(0xFFFFF7ED),
+                        side: const BorderSide(color: Color(0xFFFDBA74)),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    // Mise en page
+                    PopupMenuButton<_TripLayoutMode>(
+                      tooltip: 'Mise en page',
+                      onSelected: (mode) => setState(() => _layoutMode = mode),
+                      itemBuilder: (_) => _TripLayoutMode.values
+                          .map(
+                            (mode) => PopupMenuItem(
+                              value: mode,
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    _layoutIcon(mode),
+                                    size: 17,
+                                    color: _layoutMode == mode ? const Color(0xFF0EA5E9) : const Color(0xFF64748B),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Text(_layoutLabel(mode)),
+                                ],
+                              ),
+                            ),
+                          )
+                          .toList(),
+                      child: Chip(
+                        avatar: Icon(_layoutIcon(_layoutMode), size: 15, color: const Color(0xFF0EA5E9)),
+                        label: Text(
+                          _layoutLabel(_layoutMode),
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFF0369A1),
+                          ),
+                        ),
+                        backgroundColor: const Color(0xFFF0F9FF),
+                        side: const BorderSide(color: Color(0xFF7DD3FC)),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    // Filtre Photos / Vidéos
+                    FilterChip(
+                      label: const Text('Photos', style: TextStyle(fontSize: 11.5)),
+                      selected: _mediaFilter == _TripMediaFilter.photosOnly,
+                      selectedColor: const Color(0xFFF97316).withValues(alpha: 0.18),
+                      checkmarkColor: const Color(0xFFEA580C),
+                      visualDensity: VisualDensity.compact,
+                      onSelected: (sel) => setState(
+                        () => _mediaFilter = sel ? _TripMediaFilter.photosOnly : _TripMediaFilter.all,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    FilterChip(
+                      label: const Text('Vidéos', style: TextStyle(fontSize: 11.5)),
+                      selected: _mediaFilter == _TripMediaFilter.videosOnly,
+                      selectedColor: const Color(0xFFF97316).withValues(alpha: 0.18),
+                      checkmarkColor: const Color(0xFFEA580C),
+                      visualDensity: VisualDensity.compact,
+                      onSelected: (sel) => setState(
+                        () => _mediaFilter = sel ? _TripMediaFilter.videosOnly : _TripMediaFilter.all,
+                      ),
+                    ),
+                    if (authors.length > 1) ...[
+                      const SizedBox(width: 6),
+                      PopupMenuButton<String>(
+                        tooltip: 'Filtrer par auteur',
+                        onSelected: (val) => setState(() => _selectedAuthor = val == '__ALL__' ? null : val),
+                        itemBuilder: (_) => [
+                          PopupMenuItem(
+                            value: '__ALL__',
+                            child: Row(
+                              children: [
+                                Icon(
+                                  _selectedAuthor == null ? Icons.check_rounded : Icons.people_outline,
+                                  size: 16,
+                                  color: const Color(0xFF0EA5E9),
+                                ),
+                                const SizedBox(width: 8),
+                                const Text('Tous les auteurs'),
+                              ],
+                            ),
+                          ),
+                          ...authors.map(
+                            (a) => PopupMenuItem(
+                              value: a,
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    _selectedAuthor == a ? Icons.check_rounded : Icons.person_outline,
+                                    size: 16,
+                                    color: const Color(0xFF0EA5E9),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Text(a),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                        child: Chip(
+                          avatar: const Icon(Icons.person_outline, size: 15, color: Color(0xFF7C3AED)),
+                          label: Text(
+                            _selectedAuthor ?? 'Auteur',
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: Color(0xFF5B21B6),
+                            ),
+                          ),
+                          backgroundColor: _selectedAuthor != null ? const Color(0xFFEDE9FE) : const Color(0xFFF5F3FF),
+                          side: const BorderSide(color: Color(0xFFC4B5FD)),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                      ),
+                    ],
+                    if (hasActiveFilter) ...[
+                      const SizedBox(width: 6),
+                      ActionChip(
+                        avatar: const Icon(Icons.clear_rounded, size: 14, color: Color(0xFFEF4444)),
+                        label: Text(
+                          '${visibleMedia.length}/${media.length} · Effacer',
+                          style: const TextStyle(fontSize: 11, color: Color(0xFFEF4444), fontWeight: FontWeight.w600),
+                        ),
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => setState(() {
+                          _mediaFilter = _TripMediaFilter.all;
+                          _selectedAuthor = null;
+                        }),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
           Expanded(
             child: media.isEmpty
                 ? Center(
@@ -8926,152 +9554,106 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
                       ),
                     ),
                   )
-                : ListView.builder(
-                    padding: const EdgeInsets.all(14),
-                    itemCount: dayKeys.length,
-                    itemBuilder: (_, idx) {
-                      final key = dayKeys[idx];
-                      final dayItems = byDay[key]!;
-                      return Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 8),
-                            child: Row(
-                              children: [
-                                Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFFF97316).withValues(alpha: 0.14),
-                                    borderRadius: BorderRadius.circular(10),
-                                  ),
-                                  child: Text(
-                                    _formatDayTitle(key, tripStart),
-                                    style: const TextStyle(
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.bold,
-                                      color: Color(0xFFEA580C),
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                Text(
-                                  '${dayItems.length} souvenir(s)',
-                                  style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
-                                ),
-                              ],
+                : visibleMedia.isEmpty
+                    ? Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.filter_alt_off_rounded, size: 42, color: Color(0xFF94A3B8)),
+                            const SizedBox(height: 10),
+                            const Text(
+                              'Aucun souvenir ne correspond à ces filtres.',
+                              style: TextStyle(fontSize: 13.5, color: Color(0xFF64748B)),
                             ),
-                          ),
-                          GridView.builder(
-                            shrinkWrap: true,
-                            physics: const NeverScrollableScrollPhysics(),
-                            gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                              maxCrossAxisExtent: 175,
-                              crossAxisSpacing: 8,
-                              mainAxisSpacing: 8,
-                              childAspectRatio: 0.85,
+                            const SizedBox(height: 8),
+                            TextButton(
+                              onPressed: () => setState(() {
+                                _mediaFilter = _TripMediaFilter.all;
+                                _selectedAuthor = null;
+                              }),
+                              child: const Text('Réinitialiser les filtres'),
                             ),
-                            itemCount: dayItems.length,
-                            itemBuilder: (_, pIdx) {
-                              final p = dayItems[pIdx];
-                              final thumb = p.thumbnailUrl;
-                              final isSel = _selectedIds.contains(p.id);
-                              return InkWell(
-                                borderRadius: BorderRadius.circular(12),
-                                onLongPress: () {
-                                  setState(() {
-                                    _isSelectionMode = true;
-                                    if (isSel) {
-                                      _selectedIds.remove(p.id);
-                                    } else {
-                                      _selectedIds.add(p.id);
-                                    }
-                                  });
-                                },
-                                onTap: () {
-                                  if (_isSelectionMode) {
-                                    setState(() {
-                                      if (isSel) {
-                                        _selectedIds.remove(p.id);
-                                        if (_selectedIds.isEmpty) _isSelectionMode = false;
-                                      } else {
-                                        _selectedIds.add(p.id);
-                                      }
-                                    });
-                                  } else {
-                                    widget.onOpenPhoto(p, media);
-                                  }
-                                },
-                                child: Container(
-                                  decoration: BoxDecoration(
-                                    color: Colors.white,
-                                    borderRadius: BorderRadius.circular(12),
-                                    border: Border.all(
-                                      color: isSel ? const Color(0xFF0EA5E9) : const Color(0xFFEBDDC6),
-                                      width: isSel ? 2.5 : 1.0,
-                                    ),
-                                  ),
-                                  clipBehavior: Clip.antiAlias,
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                                    children: [
-                                      Expanded(
-                                        child: Stack(
-                                          fit: StackFit.expand,
-                                          children: [
-                                            thumb != null
-                                                ? Image.network(thumb, fit: BoxFit.cover)
-                                                : const Center(child: Icon(Icons.photo, color: Color(0xFF94A3B8))),
-                                            if (_isSelectionMode)
-                                              Positioned(
-                                                top: 6,
-                                                left: 6,
-                                                child: Container(
-                                                  decoration: BoxDecoration(
-                                                    color: Colors.black.withValues(alpha: 0.65),
-                                                    shape: BoxShape.circle,
-                                                  ),
-                                                  child: Icon(
-                                                    isSel ? Icons.check_circle : Icons.radio_button_unchecked,
-                                                    size: 20,
-                                                    color: isSel ? const Color(0xFF0EA5E9) : Colors.white,
-                                                  ),
-                                                ),
-                                              ),
-                                          ],
-                                        ),
-                                      ),
-                                      Padding(
-                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                                        child: Row(
-                                          children: [
-                                            const Icon(Icons.person_outline, size: 12, color: Color(0xFF0EA5E9)),
-                                            const SizedBox(width: 4),
-                                            Expanded(
-                                              child: Text(
-                                                p.addedByName ?? 'Famille',
-                                                style: const TextStyle(
-                                                  fontSize: 10.5,
-                                                  fontWeight: FontWeight.w600,
-                                                  color: Color(0xFF475569),
-                                                ),
-                                                overflow: TextOverflow.ellipsis,
-                                              ),
+                          ],
+                        ),
+                      )
+                    : _layoutMode == _TripLayoutMode.byDay
+                        ? ListView.builder(
+                            padding: const EdgeInsets.all(14),
+                            itemCount: dayKeys.length,
+                            itemBuilder: (_, idx) {
+                              final key = dayKeys[idx];
+                              final dayItems = byDay[key]!;
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(vertical: 8),
+                                    child: Row(
+                                      children: [
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                          decoration: BoxDecoration(
+                                            color: const Color(0xFFF97316).withValues(alpha: 0.14),
+                                            borderRadius: BorderRadius.circular(10),
+                                          ),
+                                          child: Text(
+                                            _formatDayTitle(key, tripStart),
+                                            style: const TextStyle(
+                                              fontSize: 13,
+                                              fontWeight: FontWeight.bold,
+                                              color: Color(0xFFEA580C),
                                             ),
-                                          ],
+                                          ),
                                         ),
-                                      ),
-                                    ],
+                                        const SizedBox(width: 8),
+                                        Text(
+                                          '${dayItems.length} souvenir(s)',
+                                          style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+                                        ),
+                                      ],
+                                    ),
                                   ),
-                                ),
+                                  GridView.builder(
+                                    shrinkWrap: true,
+                                    physics: const NeverScrollableScrollPhysics(),
+                                    gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                                      maxCrossAxisExtent: 175,
+                                      crossAxisSpacing: 8,
+                                      mainAxisSpacing: 8,
+                                      childAspectRatio: 0.85,
+                                    ),
+                                    itemCount: dayItems.length,
+                                    itemBuilder: (_, pIdx) => _buildMediaCard(dayItems[pIdx], visibleMedia),
+                                  ),
+                                  const SizedBox(height: 12),
+                                ],
                               );
                             },
-                          ),
-                          const SizedBox(height: 12),
-                        ],
-                      );
-                    },
-                  ),
+                          )
+                        : _layoutMode == _TripLayoutMode.list
+                            ? ListView.builder(
+                                padding: const EdgeInsets.all(14),
+                                itemCount: visibleMedia.length,
+                                itemBuilder: (_, idx) =>
+                                    _buildMediaListRow(visibleMedia[idx], visibleMedia, tripStart),
+                              )
+                            : GridView.builder(
+                                padding: const EdgeInsets.all(12),
+                                gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
+                                  maxCrossAxisExtent: _layoutMode == _TripLayoutMode.gridCompact
+                                      ? 115
+                                      : (_layoutMode == _TripLayoutMode.gridLarge ? 260 : 175),
+                                  crossAxisSpacing: _layoutMode == _TripLayoutMode.gridCompact ? 5 : 8,
+                                  mainAxisSpacing: _layoutMode == _TripLayoutMode.gridCompact ? 5 : 8,
+                                  childAspectRatio: _layoutMode == _TripLayoutMode.gridCompact ? 1.0 : 0.85,
+                                ),
+                                itemCount: visibleMedia.length,
+                                itemBuilder: (_, idx) => _buildMediaCard(
+                                  visibleMedia[idx],
+                                  visibleMedia,
+                                  compact: _layoutMode == _TripLayoutMode.gridCompact,
+                                ),
+                              ),
           ),
           if (_isSelectionMode && _selectedIds.isNotEmpty)
             Container(

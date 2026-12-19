@@ -137,8 +137,74 @@ class MainActivity : FlutterActivity() {
                         result.error("STOP_SERVICE_ERROR", e.message, null)
                     }
                 }
+                "showDuplicateNotification" -> {
+                    try {
+                        val count = call.argument<Int>("count") ?: 0
+                        val filenames = call.argument<List<String>>("filenames") ?: emptyList()
+                        val albumName = call.argument<String>("albumName") ?: ""
+                        if (count > 0) {
+                            showDuplicateNotification(count, filenames, albumName)
+                        }
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("DUPLICATE_NOTIF_ERROR", e.message, null)
+                    }
+                }
                 else -> result.notImplemented()
             }
         }
+    }
+
+    private fun showDuplicateNotification(count: Int, filenames: List<String>, albumName: String) {
+        val nm = getSystemService(android.content.Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val doneChannel = android.app.NotificationChannel(
+                UploadForegroundService.DONE_CHANNEL_ID,
+                "Envoi terminé et doublons",
+                android.app.NotificationManager.IMPORTANCE_DEFAULT
+            )
+            nm.createNotificationChannel(doneChannel)
+        }
+        val title = if (count == 1) {
+            "1 doublon détecté et ignoré"
+        } else {
+            "$count doublons détectés et ignorés"
+        }
+        val maxListed = 15
+        val listed = filenames.take(maxListed)
+        val remaining = (filenames.size - listed.size).coerceAtLeast(0)
+        val preview = listed.take(3).joinToString(", ") + if (filenames.size > 3) "…" else ""
+        val bigText = buildString {
+            if (albumName.isNotBlank()) {
+                append("Album : $albumName\n")
+            }
+            for (name in listed) {
+                append("• $name\n")
+            }
+            if (remaining > 0) {
+                append("… et $remaining autre(s)")
+            }
+        }.trim()
+
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+        } else {
+            android.app.PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        val pendingIntent = android.app.PendingIntent.getActivity(this, 1, openIntent, piFlags)
+
+        val notif = androidx.core.app.NotificationCompat.Builder(this, UploadForegroundService.DONE_CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(preview.ifBlank { "Doublons ignorés lors de l'envoi." })
+            .setStyle(androidx.core.app.NotificationCompat.BigTextStyle().bigText(bigText))
+            .setAutoCancel(true)
+            .setPriority(androidx.core.app.NotificationCompat.PRIORITY_DEFAULT)
+            .setContentIntent(pendingIntent)
+            .build()
+        nm.notify(UploadForegroundService.DUPLICATE_NOTIF_ID, notif)
     }
 }

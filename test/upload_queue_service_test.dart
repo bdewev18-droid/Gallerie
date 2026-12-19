@@ -43,5 +43,19 @@ void main() {
       expect(restored.driveFolderName, original.driveFolderName);
       expect(restored.status, UploadTaskStatus.pending);
     });
+
+    test('detectDuplicateFilenames catches existing album duplicates and intra-batch duplicates', () {
+      final dups = UploadQueueService.detectDuplicateFilenames(
+        incomingFilenames: [
+          'IMG_001.JPG',
+          'IMG_002.jpg',
+          'img_002.JPG', // intra-batch duplicate (case-insensitive)
+          'IMG_003.jpg',
+          '  img_010.png ',
+        ],
+        existingNormalizedNames: {'img_001.jpg', 'img_010.png'},
+      );
+      expect(dups, ['IMG_001.JPG', 'img_002.JPG', '  img_010.png ']);
+    });
   });
 }
