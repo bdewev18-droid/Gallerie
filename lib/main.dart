@@ -12,6 +12,7 @@ import 'services/cloud_sync_service.dart';
 import 'services/notification_service.dart';
 import 'services/share_service.dart';
 import 'services/upload_queue_service.dart';
+import 'services/xmp_sidecar_service.dart';
 import 'widgets/album_hero_banner.dart';
 import 'widgets/notifications_sheet.dart';
 import 'widgets/recent_albums_feed.dart';
@@ -22,8 +23,8 @@ import 'widgets/viewer_management_screen.dart';
 import 'widgets/world_map_tab.dart';
 import 'widgets/world_wonders.dart';
 
-const int appBuildNumber = 35;
-const String appVersionLabel = "1.0.34";
+const int appBuildNumber = 36;
+const String appVersionLabel = "1.0.35";
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -1901,9 +1902,13 @@ class _HomeScreenState extends State<HomeScreen> {
             );
           },
           onBulkDeleteTripPhotos: _handleBulkDeletePhotos,
-          onOpenPhoto: (photo, allTripMedia) {
+          likesByPhotoId: _likesByPhotoId,
+          ratingsByPhotoId: _ratingsByPhotoId,
+          onToggleLike: _handleTogglePhotoLike,
+          onUpdateRating: _handleUpdatePhotoRating,
+          onOpenPhoto: (photo, allTripMedia) async {
             final idx = allTripMedia.indexWhere((p) => p.id == photo.id);
-            Navigator.of(context).push(
+            await Navigator.of(context).push(
               PageRouteBuilder<void>(
                 opaque: false,
                 barrierColor: Colors.black.withValues(alpha: 0.96),
@@ -1912,6 +1917,12 @@ class _HomeScreenState extends State<HomeScreen> {
                   initialIndex: idx < 0 ? 0 : idx,
                   defaultGdriveUrl: _gdriveUrl,
                   onLaunchDrive: (ctx, url) => _openUrl(url),
+                  likesByPhotoId: _likesByPhotoId,
+                  ratingsByPhotoId: _ratingsByPhotoId,
+                  currentUserEmail: _auth.email,
+                  onToggleLike: _handleTogglePhotoLike,
+                  onUpdateRating: _handleUpdatePhotoRating,
+                  onSharePhoto: _openShareDialogForPhoto,
                 ),
               ),
             );
@@ -5549,17 +5560,37 @@ class _HomeScreenState extends State<HomeScreen> {
     if (mounted) setState(() {});
   }
 
+  void _scheduleXmpSyncForPhoto(PhotoItem photo) {
+    final rate = _ratingsByPhotoId[photo.id] ?? const PhotoRatingRecord();
+    final likes = _likesByPhotoId[photo.id] ?? const <PhotoLikeRecord>[];
+    final likedByNames = likes
+        .map((l) => l.userName.trim().isNotEmpty ? l.userName.trim() : l.userEmail)
+        .toList();
+    XmpSidecarService.instance.scheduleSync(
+      photoId: photo.id,
+      driveId: photo.driveId,
+      filename: photo.filename,
+      rating: rate.rating,
+      flagStatus: rate.status.name,
+      likedByNames: likedByNames,
+    );
+  }
+
   Future<void> _handleUpdatePhotoRating(PhotoItem photo, int rating, PhotoFlagStatus status) async {
     final rec = PhotoRatingRecord(rating: rating.clamp(0, 5), status: status);
     setState(() {
       _ratingsByPhotoId[photo.id] = rec;
     });
-    await CloudSyncService.createCustomAlbum(
-      id: '__rate__${photo.id}',
-      name: '${rec.rating}:${rec.status.name}',
-      parentId: _kRateMetaParentId,
-      isFolder: false,
+    // Synchro asynchrone (Supabase + sidecar .xmp Google Drive) pour une UI instantanée
+    unawaited(
+      CloudSyncService.createCustomAlbum(
+        id: '__rate__${photo.id}',
+        name: '${rec.rating}:${rec.status.name}',
+        parentId: _kRateMetaParentId,
+        isFolder: false,
+      ),
     );
+    _scheduleXmpSyncForPhoto(photo);
   }
 
   Future<void> _handleTogglePhotoLike(PhotoItem photo) async {
@@ -5595,10 +5626,13 @@ class _HomeScreenState extends State<HomeScreen> {
       _likesByPhotoId[photo.id] = list;
     });
 
-    await CloudSyncService.togglePhotoLike(
-      photoId: photo.id,
-      isCurrentlyLiked: alreadyLiked,
+    unawaited(
+      CloudSyncService.togglePhotoLike(
+        photoId: photo.id,
+        isCurrentlyLiked: alreadyLiked,
+      ),
     );
+    _scheduleXmpSyncForPhoto(photo);
   }
 }
 
@@ -7898,8 +7932,14 @@ class _PhotoGridTileState extends State<_PhotoGridTile> {
             border: Border.all(
               color: widget.isSelected
                   ? const Color(0xFF0EA5E9)
-                  : (_isHovered ? const Color(0xFF0EA5E9).withValues(alpha: 0.6) : Color(0xFFF1E6D2)),
-              width: widget.isSelected ? 2.5 : (_isHovered ? 1.5 : 1.0),
+                  : widget.flagStatus == PhotoFlagStatus.pick
+                      ? const Color(0xFF10B981)
+                      : widget.flagStatus == PhotoFlagStatus.reject
+                          ? const Color(0xFFEF4444)
+                          : (_isHovered ? const Color(0xFF0EA5E9).withValues(alpha: 0.6) : const Color(0xFFF1E6D2)),
+              width: widget.isSelected
+                  ? 2.5
+                  : (widget.flagStatus != PhotoFlagStatus.neutral ? 2.0 : (_isHovered ? 1.5 : 1.0)),
             ),
             boxShadow: _isHovered
                 ? [
@@ -7995,22 +8035,33 @@ class _PhotoGridTileState extends State<_PhotoGridTile> {
                     ),
                   ),
                 ),
+              if (widget.flagStatus == PhotoFlagStatus.reject)
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: Container(
+                      color: Colors.black.withValues(alpha: 0.32),
+                    ),
+                  ),
+                ),
               if (widget.flagStatus != PhotoFlagStatus.neutral)
                 Positioned(
                   top: 6,
                   right: 6,
                   child: Container(
-                    padding: const EdgeInsets.all(2),
-                    decoration: const BoxDecoration(
-                      color: Colors.white,
-                      shape: BoxShape.circle,
-                    ),
-                    child: Icon(
-                      widget.flagStatus == PhotoFlagStatus.pick ? Icons.check_circle : Icons.cancel,
-                      size: 16,
+                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                    decoration: BoxDecoration(
                       color: widget.flagStatus == PhotoFlagStatus.pick
                           ? const Color(0xFF10B981)
                           : const Color(0xFFEF4444),
+                      borderRadius: BorderRadius.circular(10),
+                      boxShadow: [
+                        BoxShadow(color: Colors.black.withValues(alpha: 0.35), blurRadius: 4),
+                      ],
+                    ),
+                    child: Icon(
+                      widget.flagStatus == PhotoFlagStatus.pick ? Icons.flag_rounded : Icons.close_rounded,
+                      size: 13,
+                      color: Colors.white,
                     ),
                   ),
                 ),
@@ -8205,6 +8256,7 @@ class _FullScreenPhotoViewerState extends State<_FullScreenPhotoViewer> {
   late final PageController _pageController;
   late int _currentIndex;
   bool _isCurrentZoomed = false;
+  bool _showOverlays = true;
 
   @override
   void initState() {
@@ -8223,264 +8275,374 @@ class _FullScreenPhotoViewerState extends State<_FullScreenPhotoViewer> {
   Widget build(BuildContext context) {
     final currentPhoto = widget.photos[_currentIndex];
     final driveUrl = currentPhoto.getDriveViewUrl(widget.defaultGdriveUrl);
+    final likes = widget.likesByPhotoId?[currentPhoto.id] ?? const <PhotoLikeRecord>[];
+    final isLiked = widget.currentUserEmail != null &&
+        likes.any((l) => l.userEmail == widget.currentUserEmail);
+    final rateRec = widget.ratingsByPhotoId?[currentPhoto.id] ?? const PhotoRatingRecord();
 
     return Scaffold(
-      backgroundColor: Colors.black.withValues(alpha: 0.96),
-      appBar: AppBar(
-        backgroundColor: Colors.black54,
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              currentPhoto.filename,
-              style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
-              overflow: TextOverflow.ellipsis,
-            ),
-            Text(
-              '${_currentIndex + 1} / ${widget.photos.length}',
-              style: const TextStyle(fontSize: 11, color: Colors.white54),
-            ),
-          ],
-        ),
-        actions: [
-          if (widget.onSharePhoto != null)
-            IconButton(
-              tooltip: 'Partager cette photo',
-              icon: const Icon(Icons.share_rounded, color: Color(0xFFA78BFA)),
-              onPressed: () => widget.onSharePhoto!(currentPhoto),
-            ),
-          PopupMenuButton<String>(
-            tooltip: 'Télécharger',
-            icon: const Icon(Icons.download_rounded, color: Color(0xFF38BDF8)),
-            onSelected: (val) {
-              if (val == 'light' && currentPhoto.largePreviewUrl != null) {
-                widget.onLaunchDrive(context, currentPhoto.largePreviewUrl!);
-              } else {
-                final hdUrl = currentPhoto.driveId != null && !currentPhoto.isVideo
-                    ? 'https://drive.google.com/uc?export=download&id=${currentPhoto.driveId}'
-                    : driveUrl;
-                widget.onLaunchDrive(context, hdUrl);
-              }
-            },
-            itemBuilder: (_) => [
-              if (!currentPhoto.isVideo && currentPhoto.largePreviewUrl != null)
-                const PopupMenuItem(
-                  value: 'light',
-                  child: Row(
-                    children: [
-                      Icon(Icons.photo_size_select_large_rounded, size: 18, color: Color(0xFF0EA5E9)),
-                      SizedBox(width: 8),
-                      Text('Télécharger Light'),
-                    ],
-                  ),
-                ),
-              PopupMenuItem(
-                value: 'hd',
-                child: Row(
-                  children: [
-                    Icon(
-                      currentPhoto.isVideo ? Icons.play_circle_outline : Icons.hd_rounded,
-                      size: 18,
-                      color: const Color(0xFFF97316),
-                    ),
-                    const SizedBox(width: 8),
-                    Text(currentPhoto.isVideo ? 'Lire la vidéo HD' : 'Télécharger HD originale'),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          TextButton.icon(
-            style: TextButton.styleFrom(foregroundColor: const Color(0xFF22D3EE)),
-            onPressed: () => widget.onLaunchDrive(context, driveUrl),
-            icon: const Icon(Icons.open_in_new, size: 17),
-            label: const Text('Drive', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-          ),
-          const SizedBox(width: 6),
-        ],
-      ),
+      backgroundColor: Colors.black,
       body: Stack(
         fit: StackFit.expand,
         children: [
-          PageView.builder(
-            controller: _pageController,
-            physics: _isCurrentZoomed
-                ? const NeverScrollableScrollPhysics()
-                : const PageScrollPhysics(),
-            itemCount: widget.photos.length,
-            onPageChanged: (idx) {
-              setState(() {
-                _currentIndex = idx;
-                _isCurrentZoomed = false;
-              });
-            },
-            itemBuilder: (_, idx) {
-              final p = widget.photos[idx];
-              final url = p.largePreviewUrl ?? p.thumbnailUrl ?? '';
-              return _ZoomablePhotoPage(
-                key: ValueKey(p.id),
-                imageUrl: url,
-                onZoomChanged: (zoomed) {
-                  if (idx == _currentIndex && zoomed != _isCurrentZoomed) {
-                    setState(() => _isCurrentZoomed = zoomed);
-                  }
-                },
-              );
-            },
+          // Image plein écran bord à bord (un tap masque/affiche les contrôles)
+          GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onTap: () => setState(() => _showOverlays = !_showOverlays),
+            child: PageView.builder(
+              controller: _pageController,
+              physics: _isCurrentZoomed
+                  ? const NeverScrollableScrollPhysics()
+                  : const PageScrollPhysics(),
+              itemCount: widget.photos.length,
+              onPageChanged: (idx) {
+                setState(() {
+                  _currentIndex = idx;
+                  _isCurrentZoomed = false;
+                });
+              },
+              itemBuilder: (_, idx) {
+                final p = widget.photos[idx];
+                final url = p.largePreviewUrl ?? p.thumbnailUrl ?? '';
+                return _ZoomablePhotoPage(
+                  key: ValueKey(p.id),
+                  imageUrl: url,
+                  onZoomChanged: (zoomed) {
+                    if (idx == _currentIndex && zoomed != _isCurrentZoomed) {
+                      setState(() => _isCurrentZoomed = zoomed);
+                    }
+                  },
+                );
+              },
+            ),
           ),
-          if (widget.photos.length > 1 && _currentIndex > 0)
+
+          // Barre supérieure flottante compacte (icônes uniquement par-dessus l'image)
+          if (_showOverlays)
             Positioned(
-              left: 10,
               top: 0,
-              bottom: 0,
-              child: Center(
-                child: CircleAvatar(
-                  radius: 20,
-                  backgroundColor: Colors.black.withValues(alpha: 0.55),
-                  child: IconButton(
-                    icon: const Icon(Icons.chevron_left, color: Colors.white),
-                    onPressed: () => _pageController.previousPage(
-                      duration: const Duration(milliseconds: 240),
-                      curve: Curves.easeOut,
-                    ),
+              left: 0,
+              right: 0,
+              child: Container(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      Colors.black.withValues(alpha: 0.72),
+                      Colors.transparent,
+                    ],
                   ),
                 ),
-              ),
-            ),
-          if (widget.photos.length > 1 && _currentIndex < widget.photos.length - 1)
-            Positioned(
-              right: 10,
-              top: 0,
-              bottom: 0,
-              child: Center(
-                child: CircleAvatar(
-                  radius: 20,
-                  backgroundColor: Colors.black.withValues(alpha: 0.55),
-                  child: IconButton(
-                    icon: const Icon(Icons.chevron_right, color: Colors.white),
-                    onPressed: () => _pageController.nextPage(
-                      duration: const Duration(milliseconds: 240),
-                      curve: Curves.easeOut,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          Positioned(
-            bottom: 12,
-            left: 12,
-            right: 12,
-            child: SafeArea(
-              top: false,
-              child: Center(
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: 0.72),
-                    borderRadius: BorderRadius.circular(24),
-                    border: Border.all(color: Colors.white24),
-                  ),
-                  child: Builder(
-                    builder: (_) {
-                      final likes = widget.likesByPhotoId?[currentPhoto.id] ?? const <PhotoLikeRecord>[];
-                      final isLiked = widget.currentUserEmail != null &&
-                          likes.any((l) => l.userEmail == widget.currentUserEmail);
-                      final rateRec = widget.ratingsByPhotoId?[currentPhoto.id] ?? const PhotoRatingRecord();
-                      return SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            if (widget.onToggleLike != null) ...[
-                              InkWell(
-                                borderRadius: BorderRadius.circular(16),
-                                onTap: () async {
-                                  await widget.onToggleLike!(currentPhoto);
-                                  if (mounted) setState(() {});
-                                },
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                                  child: Row(
-                                    children: [
-                                      Icon(
-                                        isLiked ? Icons.favorite : Icons.favorite_border,
-                                        color: isLiked ? const Color(0xFFF43F5E) : Colors.white70,
-                                        size: 20,
-                                      ),
-                                      if (likes.isNotEmpty) ...[
-                                        const SizedBox(width: 4),
-                                        Text('${likes.length}', style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold)),
-                                      ],
-                                    ],
-                                  ),
+                child: SafeArea(
+                  bottom: false,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                    child: Row(
+                      children: [
+                        IconButton(
+                          tooltip: 'Fermer',
+                          icon: const Icon(Icons.arrow_back_rounded, color: Colors.white),
+                          onPressed: () => Navigator.of(context).pop(),
+                        ),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                currentPhoto.filename,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w700,
                                 ),
                               ),
-                              const SizedBox(width: 8),
-                            ],
-                            if (widget.onUpdateRating != null) ...[
-                              for (int star = 1; star <= 5; star++)
-                                InkWell(
-                                  onTap: () async {
-                                    final next = rateRec.rating == star ? 0 : star;
-                                    await widget.onUpdateRating!(currentPhoto, next, rateRec.status);
-                                    if (mounted) setState(() {});
-                                  },
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
-                                    child: Icon(
-                                      star <= rateRec.rating ? Icons.star_rounded : Icons.star_border_rounded,
-                                      color: star <= rateRec.rating ? const Color(0xFFFBBF24) : Colors.white54,
-                                      size: 22,
-                                    ),
-                                  ),
-                                ),
-                              const SizedBox(width: 8),
-                              IconButton(
-                                padding: EdgeInsets.zero,
-                                constraints: const BoxConstraints(),
-                                tooltip: 'Validée',
-                                icon: Icon(
-                                  Icons.check_circle,
-                                  size: 20,
-                                  color: rateRec.status == PhotoFlagStatus.pick ? const Color(0xFF10B981) : Colors.white54,
-                                ),
-                                onPressed: () async {
-                                  final next = rateRec.status == PhotoFlagStatus.pick
-                                      ? PhotoFlagStatus.neutral
-                                      : PhotoFlagStatus.pick;
-                                  await widget.onUpdateRating!(currentPhoto, rateRec.rating, next);
-                                  if (mounted) setState(() {});
-                                },
-                              ),
-                              const SizedBox(width: 6),
-                              IconButton(
-                                padding: EdgeInsets.zero,
-                                constraints: const BoxConstraints(),
-                                tooltip: 'Rejetée',
-                                icon: Icon(
-                                  Icons.cancel,
-                                  size: 20,
-                                  color: rateRec.status == PhotoFlagStatus.reject ? const Color(0xFFEF4444) : Colors.white54,
-                                ),
-                                onPressed: () async {
-                                  final next = rateRec.status == PhotoFlagStatus.reject
-                                      ? PhotoFlagStatus.neutral
-                                      : PhotoFlagStatus.reject;
-                                  await widget.onUpdateRating!(currentPhoto, rateRec.rating, next);
-                                  if (mounted) setState(() {});
-                                },
+                              Text(
+                                '${_currentIndex + 1} / ${widget.photos.length}',
+                                style: const TextStyle(fontSize: 11, color: Colors.white70),
                               ),
                             ],
+                          ),
+                        ),
+                        if (widget.onSharePhoto != null)
+                          IconButton(
+                            tooltip: 'Partager',
+                            icon: const Icon(Icons.share_rounded, color: Color(0xFFA78BFA), size: 21),
+                            onPressed: () => widget.onSharePhoto!(currentPhoto),
+                          ),
+                        PopupMenuButton<String>(
+                          tooltip: 'Télécharger',
+                          icon: const Icon(Icons.download_rounded, color: Color(0xFF38BDF8), size: 21),
+                          onSelected: (val) {
+                            if (val == 'light' && currentPhoto.largePreviewUrl != null) {
+                              widget.onLaunchDrive(context, currentPhoto.largePreviewUrl!);
+                            } else {
+                              final hdUrl = currentPhoto.driveId != null && !currentPhoto.isVideo
+                                  ? 'https://drive.google.com/uc?export=download&id=${currentPhoto.driveId}'
+                                  : driveUrl;
+                              widget.onLaunchDrive(context, hdUrl);
+                            }
+                          },
+                          itemBuilder: (_) => [
+                            if (!currentPhoto.isVideo && currentPhoto.largePreviewUrl != null)
+                              const PopupMenuItem(
+                                value: 'light',
+                                child: Row(
+                                  children: [
+                                    Icon(Icons.photo_size_select_large_rounded, size: 18, color: Color(0xFF0EA5E9)),
+                                    SizedBox(width: 8),
+                                    Text('Télécharger Light'),
+                                  ],
+                                ),
+                              ),
+                            PopupMenuItem(
+                              value: 'hd',
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    currentPhoto.isVideo ? Icons.play_circle_outline : Icons.hd_rounded,
+                                    size: 18,
+                                    color: const Color(0xFFF97316),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Text(currentPhoto.isVideo ? 'Lire la vidéo HD' : 'Télécharger HD originale'),
+                                ],
+                              ),
+                            ),
                           ],
                         ),
-                      );
-                    },
+                        IconButton(
+                          tooltip: 'Ouvrir sur Google Drive',
+                          icon: const Icon(Icons.open_in_new_rounded, color: Color(0xFF22D3EE), size: 20),
+                          onPressed: () => widget.onLaunchDrive(context, driveUrl),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
             ),
-          ),
+
+          // Flèches précédent / suivant discrètes
+          if (_showOverlays && widget.photos.length > 1 && _currentIndex > 0)
+            Positioned(
+              left: 8,
+              top: 0,
+              bottom: 0,
+              child: Center(
+                child: CircleAvatar(
+                  radius: 18,
+                  backgroundColor: Colors.black.withValues(alpha: 0.45),
+                  child: IconButton(
+                    padding: EdgeInsets.zero,
+                    icon: const Icon(Icons.chevron_left, color: Colors.white),
+                    onPressed: () => _pageController.previousPage(
+                      duration: const Duration(milliseconds: 220),
+                      curve: Curves.easeOut,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          if (_showOverlays && widget.photos.length > 1 && _currentIndex < widget.photos.length - 1)
+            Positioned(
+              right: 8,
+              top: 0,
+              bottom: 0,
+              child: Center(
+                child: CircleAvatar(
+                  radius: 18,
+                  backgroundColor: Colors.black.withValues(alpha: 0.45),
+                  child: IconButton(
+                    padding: EdgeInsets.zero,
+                    icon: const Icon(Icons.chevron_right, color: Colors.white),
+                    onPressed: () => _pageController.nextPage(
+                      duration: const Duration(milliseconds: 220),
+                      curve: Curves.easeOut,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+
+          // Barre inférieure flottante (Likes + Étoiles 0..5 + Drapeaux Validé / Neutre / Rejeté)
+          if (_showOverlays && (widget.onToggleLike != null || widget.onUpdateRating != null))
+            Positioned(
+              bottom: 10,
+              left: 10,
+              right: 10,
+              child: SafeArea(
+                top: false,
+                child: Center(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.68),
+                      borderRadius: BorderRadius.circular(28),
+                      border: Border.all(
+                        color: rateRec.status == PhotoFlagStatus.pick
+                            ? const Color(0xFF10B981).withValues(alpha: 0.7)
+                            : rateRec.status == PhotoFlagStatus.reject
+                                ? const Color(0xFFEF4444).withValues(alpha: 0.7)
+                                : Colors.white24,
+                      ),
+                    ),
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (widget.onToggleLike != null) ...[
+                            InkWell(
+                              borderRadius: BorderRadius.circular(18),
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                widget.onToggleLike!(currentPhoto);
+                                setState(() {});
+                              },
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                                child: Row(
+                                  children: [
+                                    Icon(
+                                      isLiked ? Icons.favorite : Icons.favorite_border,
+                                      color: isLiked ? const Color(0xFFF43F5E) : Colors.white70,
+                                      size: 21,
+                                    ),
+                                    if (likes.isNotEmpty) ...[
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        '${likes.length}',
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                            ),
+                            Container(
+                              width: 1,
+                              height: 18,
+                              margin: const EdgeInsets.symmetric(horizontal: 6),
+                              color: Colors.white24,
+                            ),
+                          ],
+                          if (widget.onUpdateRating != null) ...[
+                            // Étoiles 0 à 5 (appuyer sur l'étoile active remet à 0)
+                            for (int star = 1; star <= 5; star++)
+                              InkWell(
+                                borderRadius: BorderRadius.circular(14),
+                                onTap: () {
+                                  HapticFeedback.selectionClick();
+                                  final next = rateRec.rating == star ? 0 : star;
+                                  widget.onUpdateRating!(currentPhoto, next, rateRec.status);
+                                  setState(() {});
+                                },
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 2.5, vertical: 4),
+                                  child: Icon(
+                                    star <= rateRec.rating ? Icons.star_rounded : Icons.star_border_rounded,
+                                    color: star <= rateRec.rating ? const Color(0xFFFBBF24) : Colors.white54,
+                                    size: 24,
+                                  ),
+                                ),
+                              ),
+                            Container(
+                              width: 1,
+                              height: 18,
+                              margin: const EdgeInsets.symmetric(horizontal: 6),
+                              color: Colors.white24,
+                            ),
+                            // Statut Drapeau : Validé / Neutre / Rejeté
+                            _buildFlagPillButton(
+                              tooltip: 'Validée',
+                              icon: Icons.flag_rounded,
+                              isActive: rateRec.status == PhotoFlagStatus.pick,
+                              activeColor: const Color(0xFF10B981),
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                final next = rateRec.status == PhotoFlagStatus.pick
+                                    ? PhotoFlagStatus.neutral
+                                    : PhotoFlagStatus.pick;
+                                widget.onUpdateRating!(currentPhoto, rateRec.rating, next);
+                                setState(() {});
+                              },
+                            ),
+                            const SizedBox(width: 4),
+                            _buildFlagPillButton(
+                              tooltip: 'Neutre',
+                              icon: Icons.outlined_flag_rounded,
+                              isActive: rateRec.status == PhotoFlagStatus.neutral,
+                              activeColor: const Color(0xFF94A3B8),
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                widget.onUpdateRating!(currentPhoto, rateRec.rating, PhotoFlagStatus.neutral);
+                                setState(() {});
+                              },
+                            ),
+                            const SizedBox(width: 4),
+                            _buildFlagPillButton(
+                              tooltip: 'Rejetée',
+                              icon: Icons.close_rounded,
+                              isActive: rateRec.status == PhotoFlagStatus.reject,
+                              activeColor: const Color(0xFFEF4444),
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                final next = rateRec.status == PhotoFlagStatus.reject
+                                    ? PhotoFlagStatus.neutral
+                                    : PhotoFlagStatus.reject;
+                                widget.onUpdateRating!(currentPhoto, rateRec.rating, next);
+                                setState(() {});
+                              },
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildFlagPillButton({
+    required String tooltip,
+    required IconData icon,
+    required bool isActive,
+    required Color activeColor,
+    required VoidCallback onTap,
+  }) {
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.all(6),
+          decoration: BoxDecoration(
+            color: isActive ? activeColor.withValues(alpha: 0.28) : Colors.transparent,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: isActive ? activeColor : Colors.transparent,
+              width: 1.2,
+            ),
+          ),
+          child: Icon(
+            icon,
+            size: 19,
+            color: isActive ? activeColor : Colors.white60,
+          ),
+        ),
       ),
     );
   }
@@ -8690,7 +8852,7 @@ Future<void> _showUploadEnqueueFeedback(
 
 enum _TripLayoutMode { byDay, gridCompact, gridStandard, gridLarge, list }
 
-enum _TripSortMode { dateDesc, dateAsc, nameAsc, nameDesc, authorAsc }
+enum _TripSortMode { dateDesc, dateAsc, ratingDesc, nameAsc, nameDesc, authorAsc }
 
 enum _TripMediaFilter { all, photosOnly, videosOnly }
 
@@ -8707,7 +8869,11 @@ class _ActiveTripScreen extends StatefulWidget {
   final Future<void> Function() onAddViaLink;
   final Future<void> Function() onTerminateTrip;
   final Future<void> Function(List<PhotoItem> photos) onBulkDeleteTripPhotos;
-  final void Function(PhotoItem photo, List<PhotoItem> allTripMedia) onOpenPhoto;
+  final Future<void> Function(PhotoItem photo, List<PhotoItem> allTripMedia) onOpenPhoto;
+  final Map<int, List<PhotoLikeRecord>>? likesByPhotoId;
+  final Map<int, PhotoRatingRecord>? ratingsByPhotoId;
+  final Future<void> Function(PhotoItem photo)? onToggleLike;
+  final Future<void> Function(PhotoItem photo, int rating, PhotoFlagStatus status)? onUpdateRating;
 
   const _ActiveTripScreen({
     required this.trip,
@@ -8720,6 +8886,10 @@ class _ActiveTripScreen extends StatefulWidget {
     required this.onTerminateTrip,
     required this.onBulkDeleteTripPhotos,
     required this.onOpenPhoto,
+    this.likesByPhotoId,
+    this.ratingsByPhotoId,
+    this.onToggleLike,
+    this.onUpdateRating,
   });
 
   @override
@@ -8736,6 +8906,8 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
   _TripLayoutMode _layoutMode = _TripLayoutMode.byDay;
   _TripSortMode _sortMode = _TripSortMode.dateDesc;
   _TripMediaFilter _mediaFilter = _TripMediaFilter.all;
+  PhotoFlagStatus? _statusFilter;
+  int _minStarsFilter = 0;
   String? _selectedAuthor;
 
   @override
@@ -8761,6 +8933,8 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
         return 'Date (récent → ancien)';
       case _TripSortMode.dateAsc:
         return 'Date (ancien → récent)';
+      case _TripSortMode.ratingDesc:
+        return 'Note (★ décroissant)';
       case _TripSortMode.nameAsc:
         return 'Nom (A → Z)';
       case _TripSortMode.nameDesc:
@@ -8812,6 +8986,11 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
         final kb = b.captureDate.isNotEmpty ? b.captureDate : b.dateFolder;
         final c = ka.compareTo(kb);
         return c != 0 ? c : a.id.compareTo(b.id);
+      case _TripSortMode.ratingDesc:
+        final ra = widget.ratingsByPhotoId?[a.id]?.rating ?? 0;
+        final rb = widget.ratingsByPhotoId?[b.id]?.rating ?? 0;
+        final c = rb.compareTo(ra);
+        return c != 0 ? c : b.id.compareTo(a.id);
       case _TripSortMode.nameAsc:
         return a.filename.toLowerCase().compareTo(b.filename.toLowerCase());
       case _TripSortMode.nameDesc:
@@ -8998,6 +9177,8 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
   Widget _buildMediaCard(PhotoItem p, List<PhotoItem> visibleMedia, {bool compact = false}) {
     final thumb = p.thumbnailUrl;
     final isSel = _selectedIds.contains(p.id);
+    final rateRec = widget.ratingsByPhotoId?[p.id] ?? const PhotoRatingRecord();
+    final likes = widget.likesByPhotoId?[p.id] ?? const <PhotoLikeRecord>[];
     return InkWell(
       borderRadius: BorderRadius.circular(12),
       onLongPress: () {
@@ -9010,7 +9191,7 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
           }
         });
       },
-      onTap: () {
+      onTap: () async {
         if (_isSelectionMode) {
           setState(() {
             if (isSel) {
@@ -9021,7 +9202,8 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
             }
           });
         } else {
-          widget.onOpenPhoto(p, visibleMedia);
+          await widget.onOpenPhoto(p, visibleMedia);
+          if (mounted) setState(() {});
         }
       },
       child: Container(
@@ -9029,8 +9211,14 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
           color: Colors.white,
           borderRadius: BorderRadius.circular(12),
           border: Border.all(
-            color: isSel ? const Color(0xFF0EA5E9) : const Color(0xFFEBDDC6),
-            width: isSel ? 2.5 : 1.0,
+            color: isSel
+                ? const Color(0xFF0EA5E9)
+                : rateRec.status == PhotoFlagStatus.pick
+                    ? const Color(0xFF10B981)
+                    : rateRec.status == PhotoFlagStatus.reject
+                        ? const Color(0xFFEF4444)
+                        : const Color(0xFFEBDDC6),
+            width: isSel ? 2.5 : (rateRec.status != PhotoFlagStatus.neutral ? 2.0 : 1.0),
           ),
         ),
         clipBehavior: Clip.antiAlias,
@@ -9044,6 +9232,78 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
                   thumb != null
                       ? Image.network(thumb, fit: BoxFit.cover)
                       : const Center(child: Icon(Icons.photo, color: Color(0xFF94A3B8))),
+                  if (rateRec.status == PhotoFlagStatus.reject)
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: Container(color: Colors.black.withValues(alpha: 0.34)),
+                      ),
+                    ),
+                  if (rateRec.status != PhotoFlagStatus.neutral)
+                    Positioned(
+                      top: 6,
+                      right: 6,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: rateRec.status == PhotoFlagStatus.pick
+                              ? const Color(0xFF10B981)
+                              : const Color(0xFFEF4444),
+                          borderRadius: BorderRadius.circular(10),
+                          boxShadow: [
+                            BoxShadow(color: Colors.black.withValues(alpha: 0.35), blurRadius: 4),
+                          ],
+                        ),
+                        child: Icon(
+                          rateRec.status == PhotoFlagStatus.pick ? Icons.flag_rounded : Icons.close_rounded,
+                          size: 13,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  if (rateRec.rating > 0)
+                    Positioned(
+                      bottom: 6,
+                      left: 6,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.7),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          '★' * rateRec.rating,
+                          style: const TextStyle(
+                            fontSize: 9.5,
+                            color: Color(0xFFFBBF24),
+                            fontWeight: FontWeight.bold,
+                            letterSpacing: 0.4,
+                          ),
+                        ),
+                      ),
+                    ),
+                  if (likes.isNotEmpty)
+                    Positioned(
+                      bottom: 6,
+                      right: p.isVideo ? 34 : 6,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.65),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.favorite, size: 10, color: Color(0xFFF43F5E)),
+                            const SizedBox(width: 2),
+                            Text(
+                              '${likes.length}',
+                              style: const TextStyle(fontSize: 9.5, color: Colors.white, fontWeight: FontWeight.bold),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
                   if (p.isVideo)
                     Positioned(
                       right: 6,
@@ -9106,6 +9366,8 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
   Widget _buildMediaListRow(PhotoItem p, List<PhotoItem> visibleMedia, DateTime? tripStart) {
     final thumb = p.thumbnailUrl;
     final isSel = _selectedIds.contains(p.id);
+    final rateRec = widget.ratingsByPhotoId?[p.id] ?? const PhotoRatingRecord();
+    final likes = widget.likesByPhotoId?[p.id] ?? const <PhotoLikeRecord>[];
     return InkWell(
       borderRadius: BorderRadius.circular(12),
       onLongPress: () {
@@ -9118,7 +9380,7 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
           }
         });
       },
-      onTap: () {
+      onTap: () async {
         if (_isSelectionMode) {
           setState(() {
             if (isSel) {
@@ -9129,7 +9391,8 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
             }
           });
         } else {
-          widget.onOpenPhoto(p, visibleMedia);
+          await widget.onOpenPhoto(p, visibleMedia);
+          if (mounted) setState(() {});
         }
       },
       child: Container(
@@ -9139,8 +9402,14 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
           color: Colors.white,
           borderRadius: BorderRadius.circular(12),
           border: Border.all(
-            color: isSel ? const Color(0xFF0EA5E9) : const Color(0xFFEBDDC6),
-            width: isSel ? 2 : 1,
+            color: isSel
+                ? const Color(0xFF0EA5E9)
+                : rateRec.status == PhotoFlagStatus.pick
+                    ? const Color(0xFF10B981)
+                    : rateRec.status == PhotoFlagStatus.reject
+                        ? const Color(0xFFEF4444)
+                        : const Color(0xFFEBDDC6),
+            width: isSel ? 2 : (rateRec.status != PhotoFlagStatus.neutral ? 1.6 : 1),
           ),
         ),
         child: Row(
@@ -9159,6 +9428,8 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
                             color: const Color(0xFFF1F5F9),
                             child: const Icon(Icons.photo, color: Color(0xFF94A3B8)),
                           ),
+                    if (rateRec.status == PhotoFlagStatus.reject)
+                      Container(color: Colors.black.withValues(alpha: 0.34)),
                     if (p.isVideo)
                       const Center(
                         child: Icon(Icons.play_circle_fill_rounded, color: Colors.white, size: 26),
@@ -9172,20 +9443,52 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    p.filename,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
-                      color: Color(0xFF1E293B),
-                    ),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          p.filename,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFF1E293B),
+                          ),
+                        ),
+                      ),
+                      if (rateRec.status != PhotoFlagStatus.neutral)
+                        Container(
+                          margin: const EdgeInsets.only(left: 6),
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: rateRec.status == PhotoFlagStatus.pick
+                                ? const Color(0xFF10B981)
+                                : const Color(0xFFEF4444),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            rateRec.status == PhotoFlagStatus.pick ? 'Validée' : 'Rejetée',
+                            style: const TextStyle(fontSize: 10, color: Colors.white, fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                    ],
                   ),
-                  const SizedBox(height: 4),
-                  Text(
-                    _formatDayTitle(_dayKey(p), tripStart),
-                    style: const TextStyle(fontSize: 11.5, color: Color(0xFFEA580C), fontWeight: FontWeight.w600),
+                  const SizedBox(height: 3),
+                  Row(
+                    children: [
+                      Text(
+                        _formatDayTitle(_dayKey(p), tripStart),
+                        style: const TextStyle(fontSize: 11.5, color: Color(0xFFEA580C), fontWeight: FontWeight.w600),
+                      ),
+                      if (rateRec.rating > 0) ...[
+                        const SizedBox(width: 8),
+                        Text(
+                          '★' * rateRec.rating,
+                          style: const TextStyle(fontSize: 12, color: Color(0xFFF59E0B), fontWeight: FontWeight.bold),
+                        ),
+                      ],
+                    ],
                   ),
                   const SizedBox(height: 2),
                   Row(
@@ -9196,11 +9499,15 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
                         p.addedByName ?? 'Famille',
                         style: const TextStyle(fontSize: 11.5, color: Color(0xFF64748B)),
                       ),
-                      const SizedBox(width: 10),
-                      Text(
-                        p.isVideo ? 'Vidéo' : 'Photo',
-                        style: const TextStyle(fontSize: 11, color: Color(0xFF94A3B8)),
-                      ),
+                      if (likes.isNotEmpty) ...[
+                        const SizedBox(width: 10),
+                        const Icon(Icons.favorite, size: 12, color: Color(0xFFF43F5E)),
+                        const SizedBox(width: 2),
+                        Text(
+                          '${likes.length}',
+                          style: const TextStyle(fontSize: 11.5, color: Color(0xFF64748B), fontWeight: FontWeight.w600),
+                        ),
+                      ],
                     ],
                   ),
                 ],
@@ -9240,11 +9547,17 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
       if (_selectedAuthor != null && (m.addedByName ?? 'Famille').trim() != _selectedAuthor) {
         return false;
       }
+      final rateRec = widget.ratingsByPhotoId?[m.id] ?? const PhotoRatingRecord();
+      if (_statusFilter != null && rateRec.status != _statusFilter) return false;
+      if (_minStarsFilter > 0 && rateRec.rating < _minStarsFilter) return false;
       return true;
     }).toList()
       ..sort(_comparePhotos);
 
-    final hasActiveFilter = _mediaFilter != _TripMediaFilter.all || _selectedAuthor != null;
+    final hasActiveFilter = _mediaFilter != _TripMediaFilter.all ||
+        _selectedAuthor != null ||
+        _statusFilter != null ||
+        _minStarsFilter > 0;
 
     final Map<String, List<PhotoItem>> byDay = {};
     for (final m in visibleMedia) {
@@ -9458,6 +9771,75 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
                         () => _mediaFilter = sel ? _TripMediaFilter.videosOnly : _TripMediaFilter.all,
                       ),
                     ),
+                    const SizedBox(width: 6),
+                    // Filtre Statut (Validées / Neutres / Rejetées)
+                    PopupMenuButton<String>(
+                      tooltip: 'Filtrer par statut',
+                      onSelected: (val) => setState(() {
+                        if (val == 'all') {
+                          _statusFilter = null;
+                        } else if (val == 'pick') {
+                          _statusFilter = PhotoFlagStatus.pick;
+                        } else if (val == 'neutral') {
+                          _statusFilter = PhotoFlagStatus.neutral;
+                        } else if (val == 'reject') {
+                          _statusFilter = PhotoFlagStatus.reject;
+                        }
+                      }),
+                      itemBuilder: (_) => const [
+                        PopupMenuItem(value: 'all', child: Text('Tous les statuts')),
+                        PopupMenuItem(value: 'pick', child: Text('✓ Validées')),
+                        PopupMenuItem(value: 'neutral', child: Text('○ Neutres')),
+                        PopupMenuItem(value: 'reject', child: Text('✕ Rejetées')),
+                      ],
+                      child: Chip(
+                        avatar: Icon(
+                          _statusFilter == PhotoFlagStatus.pick
+                              ? Icons.flag_rounded
+                              : (_statusFilter == PhotoFlagStatus.reject ? Icons.close_rounded : Icons.outlined_flag_rounded),
+                          size: 15,
+                          color: _statusFilter == PhotoFlagStatus.pick
+                              ? const Color(0xFF10B981)
+                              : (_statusFilter == PhotoFlagStatus.reject ? const Color(0xFFEF4444) : const Color(0xFF64748B)),
+                        ),
+                        label: Text(
+                          _statusFilter == null
+                              ? 'Statut'
+                              : (_statusFilter == PhotoFlagStatus.pick
+                                  ? 'Validées'
+                                  : (_statusFilter == PhotoFlagStatus.reject ? 'Rejetées' : 'Neutres')),
+                          style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+                        ),
+                        backgroundColor: _statusFilter != null ? const Color(0xFFECFDF5) : const Color(0xFFF8FAFC),
+                        side: BorderSide(
+                          color: _statusFilter == PhotoFlagStatus.pick
+                              ? const Color(0xFF6EE7B7)
+                              : (_statusFilter == PhotoFlagStatus.reject ? const Color(0xFFFCA5A5) : const Color(0xFFCBD5E1)),
+                        ),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    // Filtre Note minimale (★)
+                    PopupMenuButton<int>(
+                      tooltip: 'Filtrer par note',
+                      onSelected: (val) => setState(() => _minStarsFilter = val),
+                      itemBuilder: (_) => [
+                        const PopupMenuItem(value: 0, child: Text('Toutes les notes')),
+                        for (int s = 1; s <= 5; s++)
+                          PopupMenuItem(value: s, child: Text('${'★' * s} ($s+ étoiles)')),
+                      ],
+                      child: Chip(
+                        avatar: const Icon(Icons.star_rounded, size: 15, color: Color(0xFFF59E0B)),
+                        label: Text(
+                          _minStarsFilter > 0 ? '★ $_minStarsFilter+' : 'Note',
+                          style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+                        ),
+                        backgroundColor: _minStarsFilter > 0 ? const Color(0xFFFFFBEB) : const Color(0xFFF8FAFC),
+                        side: BorderSide(color: _minStarsFilter > 0 ? const Color(0xFFFCD34D) : const Color(0xFFCBD5E1)),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    ),
                     if (authors.length > 1) ...[
                       const SizedBox(width: 6),
                       PopupMenuButton<String>(
@@ -9523,6 +9905,8 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
                         onPressed: () => setState(() {
                           _mediaFilter = _TripMediaFilter.all;
                           _selectedAuthor = null;
+                          _statusFilter = null;
+                          _minStarsFilter = 0;
                         }),
                       ),
                     ],

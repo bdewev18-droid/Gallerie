@@ -1,6 +1,6 @@
 {
-  "version": "1.0.34",
-  "buildNumber": 35,
+  "version": "1.0.35",
+  "buildNumber": 36,
   "apkUrl": "https://github.com/bdewev18-droid/Gallerie/releases/latest/download/app-release.apk",
-  "releaseNotes": "v1.0.34 : Options de mise en page, tri et filtres dans l'album en cours (voyage actif), et détection automatique des doublons à l'upload avec notification détaillée (nombre + noms des fichiers)."
+  "releaseNotes": "v1.0.35 : Mode diapo plein écran bord à bord (contrôles en overlay), notation 0-5 étoiles + drapeaux Validé/Neutre/Rejeté dans tous les albums et l'album en cours sur la HP, badges visibles en galerie, et synchro asynchrone des sidecars .xmp sur Google Drive pour RapidRAW."
 }

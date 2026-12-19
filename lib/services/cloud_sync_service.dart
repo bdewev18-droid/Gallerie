@@ -709,6 +709,8 @@ class CloudSyncService {
 
   static final Map<String, String> _driveFolderIdCache = {};
   static final Map<String, Future<String?>> _driveFolderInFlight = {};
+  static final Map<String, String> _photoParentFolderCache = {};
+  static final Map<String, String> _xmpFileIdCache = {};
 
   /// Vérifie ou déclenche la session Google Drive une seule fois avant un lot d'uploads
   static Future<bool> ensureGoogleDriveAuth() async {
@@ -717,22 +719,29 @@ class CloudSyncService {
   }
 
   /// Récupère un accessToken Google OAuth autorisé pour Google Drive (drive.file)
-  static Future<String?> _getGoogleDriveAccessToken({bool forceRefresh = false}) async {
+  static Future<String?> _getGoogleDriveAccessToken({
+    bool forceRefresh = false,
+    bool interactive = true,
+  }) async {
     if (kIsWeb) {
       return Supabase.instance.client.auth.currentSession?.providerToken;
     }
     var account = _googleSignIn.currentUser;
     account ??= await _googleSignIn.signInSilently();
-    account ??= await _googleSignIn.signIn();
+    if (account == null && interactive) {
+      account = await _googleSignIn.signIn();
+    }
     if (account == null) return null;
     if (forceRefresh) {
       try {
         await account.clearAuthCache();
       } catch (_) {}
     }
-    try {
-      await _googleSignIn.requestScopes(const ['https://www.googleapis.com/auth/drive.file']);
-    } catch (_) {}
+    if (interactive) {
+      try {
+        await _googleSignIn.requestScopes(const ['https://www.googleapis.com/auth/drive.file']);
+      } catch (_) {}
+    }
     final auth = await account.authentication;
     return auth.accessToken;
   }
@@ -945,6 +954,150 @@ class CloudSyncService {
     } catch (_) {}
 
     return fileId;
+  }
+
+  /// Crée ou met à jour un fichier sidecar `.xmp` à côté de la photo sur Google Drive
+  /// afin de conserver les étoiles, le statut (validé/rejeté) et les likes pour RapidRAW / Lightroom.
+  static Future<bool> upsertXmpSidecarNextToDriveFile({
+    required String photoDriveId,
+    required String xmpFilename,
+    required String xmpContent,
+  }) async {
+    try {
+      var token = await _getGoogleDriveAccessToken(interactive: false);
+      if (token == null || token.isEmpty) return false;
+
+      // 1. Trouver le dossier parent de la photo (mis en cache)
+      var parentId = _photoParentFolderCache[photoDriveId];
+      if (parentId == null) {
+        final metaResp = await http
+            .get(
+              Uri.parse('https://www.googleapis.com/drive/v3/files/$photoDriveId?fields=parents'),
+              headers: {'Authorization': 'Bearer $token'},
+            )
+            .timeout(const Duration(seconds: 12));
+        if (metaResp.statusCode == 401) {
+          final refreshed = await _getGoogleDriveAccessToken(forceRefresh: true, interactive: false);
+          if (refreshed == null || refreshed.isEmpty) return false;
+          token = refreshed;
+          final retryMeta = await http
+              .get(
+                Uri.parse('https://www.googleapis.com/drive/v3/files/$photoDriveId?fields=parents'),
+                headers: {'Authorization': 'Bearer $token'},
+              )
+              .timeout(const Duration(seconds: 12));
+          if (retryMeta.statusCode == 200) {
+            final parsed = jsonDecode(retryMeta.body) as Map<String, dynamic>;
+            final parents = (parsed['parents'] as List<dynamic>?) ?? const [];
+            if (parents.isNotEmpty) {
+              parentId = parents.first.toString();
+              _photoParentFolderCache[photoDriveId] = parentId;
+            }
+          }
+        } else if (metaResp.statusCode == 200) {
+          final parsed = jsonDecode(metaResp.body) as Map<String, dynamic>;
+          final parents = (parsed['parents'] as List<dynamic>?) ?? const [];
+          if (parents.isNotEmpty) {
+            parentId = parents.first.toString();
+            _photoParentFolderCache[photoDriveId] = parentId;
+          }
+        }
+      }
+
+      final cacheKey = '${parentId ?? 'root'}/$xmpFilename';
+      var existingXmpId = _xmpFileIdCache[cacheKey];
+
+      // 2. Chercher si le .xmp existe déjà dans ce dossier
+      if (existingXmpId == null) {
+        final safeName = xmpFilename.replaceAll("'", "\\'");
+        final parentClause = parentId != null ? " and '$parentId' in parents" : '';
+        final q = Uri.encodeQueryComponent("name='$safeName'$parentClause and trashed=false");
+        final searchResp = await http
+            .get(
+              Uri.parse('https://www.googleapis.com/drive/v3/files?q=$q&fields=files(id)'),
+              headers: {'Authorization': 'Bearer $token'},
+            )
+            .timeout(const Duration(seconds: 12));
+        if (searchResp.statusCode == 200) {
+          final data = jsonDecode(searchResp.body) as Map<String, dynamic>;
+          final files = (data['files'] as List<dynamic>?) ?? const [];
+          if (files.isNotEmpty) {
+            existingXmpId = (files.first as Map<String, dynamic>)['id']?.toString();
+            if (existingXmpId != null && existingXmpId.isNotEmpty) {
+              _xmpFileIdCache[cacheKey] = existingXmpId;
+            }
+          }
+        }
+      }
+
+      final xmpBytes = Uint8List.fromList(utf8.encode(xmpContent));
+
+      // 3. Mise à jour in-place si existant
+      if (existingXmpId != null && existingXmpId.isNotEmpty) {
+        final patchResp = await http
+            .patch(
+              Uri.parse('https://www.googleapis.com/upload/drive/v3/files/$existingXmpId?uploadType=media'),
+              headers: {
+                'Authorization': 'Bearer $token',
+                'Content-Type': 'application/rdf+xml; charset=UTF-8',
+              },
+              body: xmpBytes,
+            )
+            .timeout(const Duration(seconds: 20));
+        if (patchResp.statusCode >= 200 && patchResp.statusCode < 300) {
+          return true;
+        }
+        if (patchResp.statusCode == 404) {
+          _xmpFileIdCache.remove(cacheKey);
+        } else {
+          return false;
+        }
+      }
+
+      // 4. Création d'un nouveau fichier .xmp dans le même dossier Drive
+      final metaJson = jsonEncode({
+        'name': xmpFilename,
+        'mimeType': 'application/rdf+xml',
+        if (parentId != null) 'parents': [parentId],
+      });
+      final initResp = await http
+          .post(
+            Uri.parse('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id'),
+            headers: {
+              'Authorization': 'Bearer $token',
+              'Content-Type': 'application/json; charset=UTF-8',
+              'X-Upload-Content-Type': 'application/rdf+xml',
+              'X-Upload-Content-Length': '${xmpBytes.length}',
+            },
+            body: metaJson,
+          )
+          .timeout(const Duration(seconds: 15));
+      if (initResp.statusCode < 200 || initResp.statusCode >= 300) return false;
+      final sessionUri = initResp.headers['location'];
+      if (sessionUri == null || sessionUri.isEmpty) return false;
+
+      final putResp = await http
+          .put(
+            Uri.parse(sessionUri),
+            headers: {
+              'Content-Type': 'application/rdf+xml; charset=UTF-8',
+              'Content-Length': '${xmpBytes.length}',
+            },
+            body: xmpBytes,
+          )
+          .timeout(const Duration(seconds: 20));
+      if (putResp.statusCode < 200 || putResp.statusCode >= 300) return false;
+
+      final parsed = jsonDecode(putResp.body) as Map<String, dynamic>;
+      final createdId = parsed['id']?.toString();
+      if (createdId != null && createdId.isNotEmpty) {
+        _xmpFileIdCache[cacheKey] = createdId;
+      }
+      return true;
+    } catch (e) {
+      debugPrint('CloudSyncService.upsertXmpSidecarNextToDriveFile error: $e');
+      return false;
+    }
   }
 
   /// Supprime définitivement un fichier sur Google Drive (si autorisé)
