@@ -1,6 +1,6 @@
 {
-  "version": "1.0.31",
-  "buildNumber": 32,
+  "version": "1.0.32",
+  "buildNumber": 33,
   "apkUrl": "https://github.com/bdewev18-droid/Gallerie/releases/latest/download/app-release.apk",
-  "releaseNotes": "v1.0.31 : Grande bannière de couverture pro en haut des albums (Admins & Viewers), tri par date / alphabétique / ordre personnalisé (drag-and-drop PC & mobile) et correctif synchro Supabase sur sessions expirées."
+  "releaseNotes": "v1.0.32 : Nouvelle HP familiale épurée (paramètres pliables avec croix, dernier album à la une), notifications in-app entre admins à la création d'albums, et flux Nouveautés remplaçant l'onglet Recherche."
 }

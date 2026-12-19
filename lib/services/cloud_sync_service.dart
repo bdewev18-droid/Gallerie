@@ -47,6 +47,8 @@ class CustomAlbumRecord {
   final bool isDeleted;
   final String? createdByEmail;
   final String? createdByName;
+  final DateTime? createdAt;
+  final DateTime? updatedAt;
 
   const CustomAlbumRecord({
     required this.id,
@@ -56,6 +58,8 @@ class CustomAlbumRecord {
     this.isDeleted = false,
     this.createdByEmail,
     this.createdByName,
+    this.createdAt,
+    this.updatedAt,
   });
 
   factory CustomAlbumRecord.fromJson(Map<String, dynamic> json) {
@@ -67,6 +71,8 @@ class CustomAlbumRecord {
       isDeleted: json['is_deleted'] == true,
       createdByEmail: json['created_by_email'] as String?,
       createdByName: json['created_by_name'] as String?,
+      createdAt: json['created_at'] != null ? DateTime.tryParse(json['created_at'].toString()) : null,
+      updatedAt: json['updated_at'] != null ? DateTime.tryParse(json['updated_at'].toString()) : null,
     );
   }
 }

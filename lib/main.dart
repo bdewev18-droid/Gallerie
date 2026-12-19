@@ -8,16 +8,19 @@ import 'package:url_launcher/url_launcher.dart';
 import 'services/album_order_service.dart';
 import 'services/app_update_service.dart';
 import 'services/cloud_sync_service.dart';
+import 'services/notification_service.dart';
 import 'services/share_service.dart';
 import 'widgets/album_hero_banner.dart';
+import 'widgets/notifications_sheet.dart';
+import 'widgets/recent_albums_feed.dart';
 import 'widgets/share_dialog.dart';
 import 'widgets/viewer_home_screen.dart';
 import 'widgets/viewer_management_screen.dart';
 import 'widgets/world_map_tab.dart';
 import 'widgets/world_wonders.dart';
 
-const int appBuildNumber = 32;
-const String appVersionLabel = "1.0.31";
+const int appBuildNumber = 33;
+const String appVersionLabel = "1.0.32";
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -314,6 +317,10 @@ class _HomeScreenState extends State<HomeScreen> {
   static const String _kCollabTripAlbumId = 'collab_voyage_en_cours';
   final Map<String, int> _albumCoverPhotoIdById = {};
   Map<String, AlbumOrderConfig> _albumOrderById = {};
+  List<AdminNotification> _adminNotifications = [];
+  final Map<String, DateTime> _customAlbumCreatedAtById = {};
+  bool _showPreHomeSettings = false;
+  bool _dismissedNotifBanner = false;
   final Map<int, PhotoRatingRecord> _ratingsByPhotoId = {};
   final Map<int, DateTime> _trashedAtByPhotoId = {};
   final Set<int> _purgedPhotoIds = {};
@@ -918,11 +925,14 @@ class _HomeScreenState extends State<HomeScreen> {
       if (delta.tableReady) {
         _shareState = ShareService.parseFromCustomAlbums(delta.customAlbums);
         _albumOrderById = AlbumOrderService.parseFromCustomAlbums(delta.customAlbums);
+        _adminNotifications = NotificationService.parseFromCustomAlbums(delta.customAlbums);
       }
 
       // 1. Appliquer les nouveaux dossiers & albums (ainsi que déplacements, suppressions, pays, couvertures, notes, corbeille et voyage actif)
       for (final ca in delta.customAlbums) {
-        if (ShareService.isShareMetaRecord(ca) || AlbumOrderService.isOrderMetaRecord(ca)) {
+        if (ShareService.isShareMetaRecord(ca) ||
+            AlbumOrderService.isOrderMetaRecord(ca) ||
+            NotificationService.isNotifMetaRecord(ca)) {
           continue;
         }
         if (ca.parentId == _kPurgeMetaParentId || ca.id.startsWith('__purged__')) {
@@ -990,6 +1000,14 @@ class _HomeScreenState extends State<HomeScreen> {
         } else {
           _deletedAlbumIds.remove(ca.id);
           _customAlbumIds.add(ca.id);
+          if (ca.createdAt != null) {
+            _customAlbumCreatedAtById[ca.id] = ca.createdAt!;
+          } else if (ca.id.startsWith('custom_')) {
+            final ts = int.tryParse(ca.id.substring('custom_'.length));
+            if (ts != null) {
+              _customAlbumCreatedAtById[ca.id] = DateTime.fromMillisecondsSinceEpoch(ts, isUtc: true);
+            }
+          }
           final existing = _nodesById[ca.id];
           _nodesById[ca.id] = AlbumNode(
             id: ca.id,
@@ -1903,312 +1921,741 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  List<AdminNotification> get _unreadAdminNotifs =>
+      _adminNotifications.where((n) => n.isUnreadFor(_auth.email)).toList();
+
+  Future<void> _markNotificationRead(AdminNotification notif) async {
+    final email = _auth.email;
+    if (email == null || email.isEmpty) return;
+    final updated = notif.markReadBy(email);
+    setState(() {
+      _adminNotifications = _adminNotifications.map((n) => n.id == notif.id ? updated : n).toList();
+    });
+    await NotificationService.saveNotification(updated);
+  }
+
+  Future<void> _markAllNotificationsRead() async {
+    final email = _auth.email;
+    if (email == null || email.isEmpty) return;
+    final toSave = <AdminNotification>[];
+    final nextList = _adminNotifications.map((n) {
+      if (n.isUnreadFor(email)) {
+        final upd = n.markReadBy(email);
+        toSave.add(upd);
+        return upd;
+      }
+      return n;
+    }).toList();
+    setState(() => _adminNotifications = nextList);
+    for (final n in toSave) {
+      await NotificationService.saveNotification(n);
+    }
+  }
+
+  void _openNotificationsSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (_) => NotificationsSheet(
+        notifications: _adminNotifications,
+        currentUserEmail: _auth.email,
+        resolveAlbumCoverUrl: (albumId) {
+          final node = _nodesById[albumId];
+          if (node == null) return null;
+          final cover = _getCoverPhotoForNode(node, isVideoMode: false) ??
+              _getCoverPhotoForNode(node, isVideoMode: true);
+          return cover?.thumbnailUrl;
+        },
+        onTapNotification: (notif) async {
+          await _markNotificationRead(notif);
+          final node = _nodesById[notif.albumId];
+          if (node != null && mounted) {
+            _openPhotosForNode(node);
+          }
+        },
+        onMarkAllRead: _markAllNotificationsRead,
+      ),
+    );
+  }
+
+  Widget _buildNotificationBellButton({Color iconColor = const Color(0xFF475569)}) {
+    final unread = _unreadAdminNotifs.length;
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        IconButton(
+          tooltip: unread > 0 ? '$unread nouvelle(s) notification(s)' : 'Notifications Admins',
+          icon: Icon(
+            unread > 0 ? Icons.notifications_active_rounded : Icons.notifications_outlined,
+            color: unread > 0 ? const Color(0xFFF97316) : iconColor,
+            size: 22,
+          ),
+          onPressed: _openNotificationsSheet,
+        ),
+        if (unread > 0)
+          Positioned(
+            right: 6,
+            top: 6,
+            child: IgnorePointer(
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                constraints: const BoxConstraints(minWidth: 17, minHeight: 17),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFEF4444),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: Colors.white, width: 1.5),
+                ),
+                child: Text(
+                  unread > 9 ? '9+' : '$unread',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w800),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  List<RecentAlbumFeedItem> _buildRecentAlbumFeedItems({int? limit}) {
+    final candidates = <AlbumNode>[];
+    final seenIds = <String>{};
+
+    // 1. D'abord tous les albums créés depuis l'app (custom_albums), triés du plus récent au plus ancien
+    final customNodes = _customAlbumIds
+        .map((id) => _nodesById[id])
+        .whereType<AlbumNode>()
+        .where((n) => n.id != _kCollabTripAlbumId && n.id != _kYearsRootId && n.id != _kPhotosWrapperId)
+        .toList();
+
+    DateTime? resolveDate(AlbumNode n) {
+      final explicit = _customAlbumCreatedAtById[n.id];
+      if (explicit != null) return explicit;
+      if (n.id.startsWith('custom_')) {
+        final ts = int.tryParse(n.id.substring('custom_'.length));
+        if (ts != null) return DateTime.fromMillisecondsSinceEpoch(ts, isUtc: true);
+      }
+      return null;
+    }
+
+    customNodes.sort((a, b) {
+      final da = resolveDate(a);
+      final db = resolveDate(b);
+      if (da != null && db != null) return db.compareTo(da);
+      if (da != null) return -1;
+      if (db != null) return 1;
+      return b.id.compareTo(a.id);
+    });
+
+    for (final n in customNodes) {
+      if (seenIds.add(n.id)) candidates.add(n);
+    }
+
+    // 2. Compléter avec les albums non-dossiers ayant des photos (les plus récents par nom/année)
+    final catalogAlbums = _nodesById.values
+        .where((n) => !n.isFolder && !seenIds.contains(n.id) && (n.totalCount + n.totalVideoCount) > 0)
+        .toList()
+      ..sort((a, b) => b.name.toLowerCase().compareTo(a.name.toLowerCase()));
+
+    for (final n in catalogAlbums) {
+      if (limit != null && candidates.length >= limit) break;
+      if (candidates.length >= 30) break;
+      if (seenIds.add(n.id)) candidates.add(n);
+    }
+
+    final sliced = limit != null && candidates.length > limit
+        ? candidates.sublist(0, limit)
+        : candidates;
+
+    return sliced.map((node) {
+      final targetIds = node.isFolder ? _getAllDescendantAlbumIds(node.id) : {node.id};
+      final matching = _allPhotos.where((p) => p.albums.any((a) => targetIds.contains(a))).toList();
+      final cover = _getCoverPhotoForNode(node, isVideoMode: false) ??
+          _getCoverPhotoForNode(node, isVideoMode: true);
+      final coverUrl = cover?.largePreviewUrl ?? cover?.thumbnailUrl;
+      final previewThumbs = <String>[];
+      for (final p in matching) {
+        if (cover != null && p.id == cover.id) continue;
+        final t = p.thumbnailUrl;
+        if (t != null && t.isNotEmpty) {
+          previewThumbs.add(t);
+          if (previewThumbs.length >= 4) break;
+        }
+      }
+      return RecentAlbumFeedItem(
+        albumId: node.id,
+        title: node.name,
+        isFolder: node.isFolder,
+        mediaCount: matching.length,
+        coverUrl: coverUrl,
+        previewThumbUrls: previewThumbs,
+        createdByName: node.createdByName,
+        createdAt: resolveDate(node),
+        badges: _buildHeroBadgesForNode(node),
+      );
+    }).toList();
+  }
+
   Widget _buildPreHomeScreen() {
     final collabCount = _allPhotos.where((p) => p.albums.contains(_kCollabTripAlbumId)).length;
     final hasPendingUpdate = _pendingUpdate != null && !_updateSkipped;
+    final unreadNotifs = _unreadAdminNotifs;
+    final latestFeed = _buildRecentAlbumFeedItems(limit: 1);
+    final latestAlbum = latestFeed.isNotEmpty ? latestFeed.first : null;
 
     return Scaffold(
-      body: Container(
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-            colors: [Color(0xFFFFF8E7), Color(0xFFFFF0DB), Color(0xFFE6F8FC)],
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-          ),
-        ),
-        child: SafeArea(
-          child: Center(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 540),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    // Logo & Version header — Thème Carnet de Vacances
-                    Container(
-                      padding: const EdgeInsets.all(20),
-                      decoration: BoxDecoration(
-                        gradient: const LinearGradient(
-                          colors: [Color(0xFFF97316), Color(0xFFFB923C), Color(0xFFFBBF24)],
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
-                        ),
-                        borderRadius: BorderRadius.circular(24),
-                        boxShadow: [
-                          BoxShadow(
-                            color: const Color(0xFFF97316).withValues(alpha: 0.28),
-                            blurRadius: 20,
-                            offset: const Offset(0, 8),
+      backgroundColor: const Color(0xFFFFFBF5),
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(18, 14, 18, 28),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 540),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  // Header Famille compact + Cloche Notifications + Paramètres
+                  Row(
+                    children: [
+                      Container(
+                        width: 44,
+                        height: 44,
+                        decoration: BoxDecoration(
+                          gradient: const LinearGradient(
+                            colors: [Color(0xFFF97316), Color(0xFFFB923C)],
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
                           ),
-                        ],
-                      ),
-                      child: Row(
-                        children: [
-                          Stack(
-                            clipBehavior: Clip.none,
-                            children: [
-                              Container(
-                                width: 58,
-                                height: 58,
-                                decoration: BoxDecoration(
-                                  color: Colors.white.withValues(alpha: 0.25),
-                                  borderRadius: BorderRadius.circular(18),
-                                  border: Border.all(color: Colors.white.withValues(alpha: 0.45), width: 1.5),
-                                ),
-                                child: const Icon(Icons.beach_access_rounded, color: Colors.white, size: 32),
-                              ),
-                              Positioned(
-                                right: -4,
-                                top: -4,
-                                child: Container(
-                                  padding: const EdgeInsets.all(4),
-                                  decoration: const BoxDecoration(
-                                    color: Color(0xFFFEF08A),
-                                    shape: BoxShape.circle,
-                                  ),
-                                  child: const Icon(Icons.wb_sunny_rounded, size: 13, color: Color(0xFFEA580C)),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(width: 16),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                const Text(
-                                  'Carnet de Vacances 🌴',
-                                  style: TextStyle(fontSize: 21, fontWeight: FontWeight.w800, color: Colors.white),
-                                ),
-                                const SizedBox(height: 3),
-                                Text(
-                                  'Medias Familly · v$appVersionLabel • ${_allPhotos.length} souvenirs',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: Colors.white.withValues(alpha: 0.92),
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ],
+                          borderRadius: BorderRadius.circular(14),
+                          boxShadow: [
+                            BoxShadow(
+                              color: const Color(0xFFF97316).withValues(alpha: 0.24),
+                              blurRadius: 10,
+                              offset: const Offset(0, 4),
                             ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  const SizedBox(height: 20),
-
-                  // 1. Module Connexion Google
-                  Container(
-                    padding: const EdgeInsets.all(16),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFFFFFFF),
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(
-                        color: _auth.isSignedIn
-                            ? const Color(0xFF4ADE80).withValues(alpha: 0.4)
-                            : Color(0xFFEBDDC6),
-                      ),
-                    ),
-                    child: Row(
-                      children: [
-                        CircleAvatar(
-                          radius: 22,
-                          backgroundColor: _auth.isSignedIn
-                              ? const Color(0xFF4ADE80).withValues(alpha: 0.2)
-                              : const Color(0xFFF6EFE2),
-                          child: Icon(
-                            _auth.isSignedIn ? Icons.verified_user_rounded : Icons.person_outline_rounded,
-                            color: _auth.isSignedIn ? const Color(0xFF4ADE80) : Color(0xFF64748B),
-                          ),
+                          ],
                         ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                _auth.isSignedIn ? _auth.shortLabel : 'Non connecté',
-                                style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: const Color(0xFF1E293B)),
-                              ),
-                              Text(
-                                _auth.isSignedIn
-                                    ? (_auth.email ?? 'Connecté avec Google')
-                                    : 'Connectez-vous pour liker et déposer des médias',
-                                style: const TextStyle(fontSize: 11.5, color: Color(0xFF64748B)),
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        if (_auth.status == AuthStatus.signingIn)
-                          const SizedBox(
-                            width: 22,
-                            height: 22,
-                            child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF0EA5E9)),
-                          )
-                        else if (_auth.isSignedIn)
-                          TextButton(
-                            onPressed: _handleSignOut,
-                            child: const Text('Déconnexion', style: TextStyle(fontSize: 12, color: Color(0xFFF87171))),
-                          )
-                        else
-                          FilledButton.icon(
-                            style: FilledButton.styleFrom(
-                              backgroundColor: const Color(0xFFF97316),
-                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                            ),
-                            onPressed: _handleGoogleSignIn,
-                            icon: const Icon(Icons.login, size: 16),
-                            label: const Text('Connexion', style: TextStyle(fontSize: 12)),
-                          ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-
-                  // 2. Module Version & Mise à jour (avec possibilité de passer)
-                  Container(
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: hasPendingUpdate
-                          ? const Color(0xFF0C4A6E).withValues(alpha: 0.4)
-                          : const Color(0xFFFFFFFF),
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: hasPendingUpdate ? const Color(0xFF0EA5E9) : Color(0xFFF1E6D2),
+                        child: const Icon(Icons.photo_library_rounded, color: Colors.white, size: 22),
                       ),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Icon(
-                              hasPendingUpdate ? Icons.system_update_alt_rounded : Icons.check_circle_outline_rounded,
-                              size: 18,
-                              color: hasPendingUpdate ? const Color(0xFF0EA5E9) : const Color(0xFF4ADE80),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                _isCheckingUpdate
-                                    ? 'Vérification des mises à jour...'
-                                    : hasPendingUpdate
-                                        ? 'Mise à jour disponible : v${_pendingUpdate!.version} (Build ${_pendingUpdate!.buildNumber})'
-                                        : (_updateSkipped && _pendingUpdate != null
-                                            ? 'Mise à jour v${_pendingUpdate!.version} passée'
-                                            : 'Application à jour (v$appVersionLabel)'),
-                                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: const Color(0xFF1E293B)),
+                            const Text(
+                              'Dewevre Familly',
+                              style: TextStyle(
+                                fontSize: 20,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: -0.4,
+                                color: Color(0xFF1E293B),
                               ),
                             ),
-                            if (!_isCheckingUpdate && !hasPendingUpdate)
+                            Text(
+                              '${_allPhotos.length} souvenirs · v$appVersionLabel',
+                              style: const TextStyle(fontSize: 11.5, color: Color(0xFF64748B), fontWeight: FontWeight.w500),
+                            ),
+                          ],
+                        ),
+                      ),
+                      _buildNotificationBellButton(),
+                      IconButton(
+                        tooltip: _showPreHomeSettings ? 'Fermer les paramètres' : 'Compte & Paramètres',
+                        style: IconButton.styleFrom(
+                          backgroundColor: _showPreHomeSettings ? const Color(0xFFFFEDD5) : const Color(0xFFF6EFE2),
+                        ),
+                        icon: Icon(
+                          _showPreHomeSettings ? Icons.close_rounded : Icons.tune_rounded,
+                          size: 20,
+                          color: _showPreHomeSettings ? const Color(0xFFEA580C) : const Color(0xFF475569),
+                        ),
+                        onPressed: () => setState(() => _showPreHomeSettings = !_showPreHomeSettings),
+                      ),
+                    ],
+                  ),
+
+                  // Panneau Paramètres / Compte / Mise à jour (repliable via la croix ✕)
+                  if (_showPreHomeSettings || !_auth.isSignedIn) ...[
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.fromLTRB(14, 10, 10, 14),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: const Color(0xFFEBDDC6)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            children: [
+                              const Icon(Icons.settings_outlined, size: 16, color: Color(0xFF64748B)),
+                              const SizedBox(width: 6),
+                              const Expanded(
+                                child: Text(
+                                  'COMPTE & PARAMÈTRES',
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w700,
+                                    letterSpacing: 0.9,
+                                    color: Color(0xFF64748B),
+                                  ),
+                                ),
+                              ),
+                              if (_auth.isSignedIn)
+                                IconButton(
+                                  tooltip: 'Fermer',
+                                  constraints: const BoxConstraints(),
+                                  padding: const EdgeInsets.all(4),
+                                  icon: const Icon(Icons.close_rounded, size: 18, color: Color(0xFF64748B)),
+                                  onPressed: () => setState(() => _showPreHomeSettings = false),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          Row(
+                            children: [
+                              CircleAvatar(
+                                radius: 18,
+                                backgroundColor: _auth.isSignedIn
+                                    ? const Color(0xFF4ADE80).withValues(alpha: 0.2)
+                                    : const Color(0xFFF6EFE2),
+                                child: Icon(
+                                  _auth.isSignedIn ? Icons.verified_user_rounded : Icons.person_outline_rounded,
+                                  size: 18,
+                                  color: _auth.isSignedIn ? const Color(0xFF16A34A) : const Color(0xFF64748B),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      _auth.isSignedIn ? _auth.shortLabel : 'Non connecté',
+                                      style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.bold, color: Color(0xFF1E293B)),
+                                    ),
+                                    Text(
+                                      _auth.isSignedIn
+                                          ? (_auth.email ?? 'Connecté avec Google')
+                                          : 'Connectez-vous pour synchroniser',
+                                      style: const TextStyle(fontSize: 11, color: Color(0xFF64748B)),
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              if (_auth.status == AuthStatus.signingIn)
+                                const SizedBox(
+                                  width: 20,
+                                  height: 20,
+                                  child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF0EA5E9)),
+                                )
+                              else if (_auth.isSignedIn)
+                                TextButton(
+                                  onPressed: _handleSignOut,
+                                  child: const Text('Déconnexion', style: TextStyle(fontSize: 12, color: Color(0xFFEF4444))),
+                                )
+                              else
+                                FilledButton.icon(
+                                  style: FilledButton.styleFrom(
+                                    backgroundColor: const Color(0xFFF97316),
+                                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                  ),
+                                  onPressed: _handleGoogleSignIn,
+                                  icon: const Icon(Icons.login, size: 15),
+                                  label: const Text('Connexion', style: TextStyle(fontSize: 12)),
+                                ),
+                            ],
+                          ),
+                          const Divider(height: 18, color: Color(0xFFF1E6D2)),
+                          Row(
+                            children: [
+                              Icon(
+                                hasPendingUpdate ? Icons.system_update_alt_rounded : Icons.check_circle_outline_rounded,
+                                size: 16,
+                                color: hasPendingUpdate ? const Color(0xFF0EA5E9) : const Color(0xFF16A34A),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  _isCheckingUpdate
+                                      ? 'Vérification des mises à jour...'
+                                      : hasPendingUpdate
+                                          ? 'Mise à jour v${_pendingUpdate!.version} disponible'
+                                          : 'Application à jour (v$appVersionLabel)',
+                                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFF334155)),
+                                ),
+                              ),
                               IconButton(
                                 tooltip: 'Vérifier les mises à jour',
-                                icon: const Icon(Icons.refresh, size: 18, color: Color(0xFF64748B)),
+                                constraints: const BoxConstraints(),
+                                padding: const EdgeInsets.all(4),
+                                icon: const Icon(Icons.refresh_rounded, size: 17, color: Color(0xFF64748B)),
                                 onPressed: () {
                                   setState(() => _updateSkipped = false);
                                   _checkLaunchUpdate();
                                 },
                               ),
-                          ],
-                        ),
-                        if (hasPendingUpdate) ...[
-                          if ((_pendingUpdate!.releaseNotes ?? '').isNotEmpty) ...[
-                            const SizedBox(height: 6),
-                            Text(
-                              _pendingUpdate!.releaseNotes!,
-                              style: const TextStyle(fontSize: 12, color: Color(0xFF475569)),
-                            ),
-                          ],
+                            ],
+                          ),
                           const SizedBox(height: 10),
                           Row(
                             children: [
                               Expanded(
-                                child: FilledButton.icon(
-                                  style: FilledButton.styleFrom(backgroundColor: const Color(0xFF0EA5E9)),
-                                  onPressed: () => AppUpdateService.promptUpdate(context, _pendingUpdate!, isForced: true),
-                                  icon: const Icon(Icons.download_rounded, size: 17),
-                                  label: const Text('Mettre à jour'),
+                                child: OutlinedButton.icon(
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: const Color(0xFF7C3AED),
+                                    side: const BorderSide(color: Color(0xFFDDD6FE)),
+                                    padding: const EdgeInsets.symmetric(vertical: 9),
+                                  ),
+                                  onPressed: _openViewerManagementScreen,
+                                  icon: const Icon(Icons.share_rounded, size: 16),
+                                  label: Text(
+                                    'Partages (${_shareState.viewersList.length})',
+                                    style: const TextStyle(fontSize: 12),
+                                  ),
                                 ),
                               ),
-                              const SizedBox(width: 10),
-                              OutlinedButton(
-                                style: OutlinedButton.styleFrom(
-                                  foregroundColor: Color(0xFF475569),
-                                  side: const BorderSide(color: Color(0xFFCBD5E1)),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: OutlinedButton.icon(
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: const Color(0xFFDC2626),
+                                    side: const BorderSide(color: Color(0xFFFECACA)),
+                                    padding: const EdgeInsets.symmetric(vertical: 9),
+                                  ),
+                                  onPressed: _openTrashScreen,
+                                  icon: const Icon(Icons.delete_outline_rounded, size: 16),
+                                  label: Text(
+                                    'Corbeille (${_trashedPhotos.length})',
+                                    style: const TextStyle(fontSize: 12),
+                                  ),
                                 ),
-                                onPressed: () => setState(() => _updateSkipped = true),
-                                child: const Text('Passer'),
                               ),
                             ],
                           ),
                         ],
+                      ),
+                    ),
+                  ],
+
+                  // Bannière compacte de mise à jour uniquement si une MAJ est disponible (fermable via ✕)
+                  if (hasPendingUpdate) ...[
+                    const SizedBox(height: 10),
+                    Container(
+                      padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFE0F2FE),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: const Color(0xFF7DD3FC)),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.system_update_alt_rounded, size: 18, color: Color(0xFF0284C7)),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Nouvelle version v${_pendingUpdate!.version} disponible',
+                              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: Color(0xFF0C4A6E)),
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: () => AppUpdateService.promptUpdate(context, _pendingUpdate!, isForced: true),
+                            child: const Text('Installer', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                          ),
+                          IconButton(
+                            tooltip: 'Fermer',
+                            constraints: const BoxConstraints(),
+                            padding: const EdgeInsets.all(4),
+                            icon: const Icon(Icons.close_rounded, size: 17, color: Color(0xFF0369A1)),
+                            onPressed: () => setState(() => _updateSkipped = true),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+
+                  // Bannière in-app de notification si un autre admin a créé un album (fermable via ✕)
+                  if (unreadNotifs.isNotEmpty && !_dismissedNotifBanner) ...[
+                    const SizedBox(height: 10),
+                    Material(
+                      color: const Color(0xFFFFF7ED),
+                      borderRadius: BorderRadius.circular(14),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(14),
+                        onTap: () async {
+                          final first = unreadNotifs.first;
+                          await _markNotificationRead(first);
+                          final node = _nodesById[first.albumId];
+                          if (node != null && mounted) {
+                            _openPhotosForNode(node);
+                          }
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: const Color(0xFFFDBA74)),
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(Icons.notifications_active_rounded, size: 19, color: Color(0xFFF97316)),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  unreadNotifs.length == 1
+                                      ? '${unreadNotifs.first.createdByName} a créé l\'album « ${unreadNotifs.first.albumName} »'
+                                      : '${unreadNotifs.length} nouveaux albums créés par les admins',
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: Color(0xFF9A3412)),
+                                ),
+                              ),
+                              IconButton(
+                                tooltip: 'Fermer',
+                                constraints: const BoxConstraints(),
+                                padding: const EdgeInsets.all(4),
+                                icon: const Icon(Icons.close_rounded, size: 17, color: Color(0xFF9A3412)),
+                                onPressed: () => setState(() => _dismissedNotifBanner = true),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+
+                  // NEWS : Dernier album créé en avant sur la HP
+                  if (latestAlbum != null) ...[
+                    const SizedBox(height: 18),
+                    Row(
+                      children: [
+                        const Text(
+                          'À LA UNE · DERNIER ALBUM',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 1.0,
+                            color: Color(0xFF64748B),
+                          ),
+                        ),
+                        const Spacer(),
+                        TextButton(
+                          style: TextButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            minimumSize: Size.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          onPressed: () => setState(() {
+                            _mediaMode = 0;
+                            _currentIndex = 3; // Flux Nouveautés
+                            _showPreHome = false;
+                          }),
+                          child: const Text(
+                            'Voir le flux →',
+                            style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: Color(0xFFF97316)),
+                          ),
+                        ),
                       ],
                     ),
-                  ),
-                  const SizedBox(height: 22),
+                    const SizedBox(height: 8),
+                    Material(
+                      color: Colors.white,
+                      elevation: 3,
+                      shadowColor: Colors.black.withValues(alpha: 0.10),
+                      borderRadius: BorderRadius.circular(20),
+                      clipBehavior: Clip.antiAlias,
+                      child: InkWell(
+                        onTap: () {
+                          final node = _nodesById[latestAlbum.albumId];
+                          if (node != null) _openPhotosForNode(node);
+                        },
+                        child: SizedBox(
+                          height: 195,
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              if (latestAlbum.coverUrl != null && latestAlbum.coverUrl!.isNotEmpty)
+                                Image.network(
+                                  latestAlbum.coverUrl!,
+                                  fit: BoxFit.cover,
+                                  errorBuilder: (_, __, ___) => Container(
+                                    decoration: const BoxDecoration(
+                                      gradient: LinearGradient(
+                                        colors: [Color(0xFFEA580C), Color(0xFFF97316), Color(0xFFFBBF24)],
+                                      ),
+                                    ),
+                                  ),
+                                )
+                              else
+                                Container(
+                                  decoration: const BoxDecoration(
+                                    gradient: LinearGradient(
+                                      colors: [Color(0xFFEA580C), Color(0xFFF97316), Color(0xFFFBBF24)],
+                                    ),
+                                  ),
+                                ),
+                              Container(
+                                decoration: BoxDecoration(
+                                  gradient: LinearGradient(
+                                    begin: Alignment.topCenter,
+                                    end: Alignment.bottomCenter,
+                                    colors: [
+                                      Colors.black.withValues(alpha: 0.08),
+                                      Colors.black.withValues(alpha: 0.78),
+                                    ],
+                                    stops: const [0.35, 1.0],
+                                  ),
+                                ),
+                              ),
+                              Positioned(
+                                top: 12,
+                                left: 12,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFF97316),
+                                    borderRadius: BorderRadius.circular(20),
+                                  ),
+                                  child: const Text(
+                                    '✨ NOUVEAUTÉ',
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w800,
+                                      letterSpacing: 0.5,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              Positioned(
+                                left: 16,
+                                right: 16,
+                                bottom: 14,
+                                child: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.end,
+                                  children: [
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Text(
+                                            latestAlbum.title,
+                                            maxLines: 2,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              color: Colors.white,
+                                              fontSize: 20,
+                                              fontWeight: FontWeight.w800,
+                                              shadows: [Shadow(color: Colors.black54, blurRadius: 8)],
+                                            ),
+                                          ),
+                                          const SizedBox(height: 3),
+                                          Text(
+                                            [
+                                              '${latestAlbum.mediaCount} souvenir${latestAlbum.mediaCount > 1 ? 's' : ''}',
+                                              if (latestAlbum.createdByName?.isNotEmpty == true)
+                                                'Par ${latestAlbum.createdByName}',
+                                              if (latestAlbum.createdAt != null)
+                                                NotificationService.formatRelativeTime(latestAlbum.createdAt!),
+                                            ].join(' · '),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              color: Colors.white.withValues(alpha: 0.90),
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w500,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Container(
+                                      padding: const EdgeInsets.all(8),
+                                      decoration: BoxDecoration(
+                                        color: Colors.white.withValues(alpha: 0.24),
+                                        shape: BoxShape.circle,
+                                      ),
+                                      child: const Icon(Icons.arrow_forward_rounded, color: Colors.white, size: 18),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
 
+                  const SizedBox(height: 18),
                   const Text(
-                    'CHOISIR UN ESPACE',
+                    'NOS ESPACES FAMILLE',
                     style: TextStyle(
                       fontSize: 11,
                       fontWeight: FontWeight.w700,
-                      letterSpacing: 1.1,
+                      letterSpacing: 1.0,
                       color: Color(0xFF64748B),
                     ),
                   ),
                   const SizedBox(height: 10),
 
-                  // 3. Mode Photos
+                  // 1. Galerie Photos
                   _buildPreHomeModeCard(
                     icon: Icons.photo_camera_rounded,
-                    badgeIcon: Icons.wb_sunny_rounded,
+                    badgeIcon: Icons.favorite_rounded,
                     color: const Color(0xFFF97316),
                     gradientColors: const [Color(0xFFF97316), Color(0xFFFBBF24)],
-                    title: 'Photos de Vacances',
-                    subtitle: '${_photosOnly.length} photos · Carte du monde, Thématiques & Années',
+                    title: 'Galerie Photos',
+                    subtitle: '${_photosOnly.length} photos · Carte, Thématiques, Années & Flux',
                     onTap: () => setState(() {
                       _mediaMode = 0;
                       _currentIndex = 0;
                       _showPreHome = false;
                     }),
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 10),
 
-                  // 4. Mode Vidéos
+                  // 2. Films & Vidéos
                   _buildPreHomeModeCard(
                     icon: Icons.videocam_rounded,
-                    badgeIcon: Icons.waves_rounded,
+                    badgeIcon: Icons.play_arrow_rounded,
                     color: const Color(0xFF0EA5E9),
                     gradientColors: const [Color(0xFF0284C7), Color(0xFF22D3EE)],
                     title: 'Films & Vidéos',
-                    subtitle: '${_videosOnly.length} vidéos · Carte du monde, Thématiques & Années',
+                    subtitle: '${_videosOnly.length} vidéos · Souvenirs filmés de la famille',
                     onTap: () => setState(() {
                       _mediaMode = 1;
                       _currentIndex = 0;
                       _showPreHome = false;
                     }),
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 10),
 
-                  // 5. Album collaboratif (Voyage en cours)
+                  // 3. Album collaboratif en cours
                   _buildPreHomeModeCard(
-                    icon: Icons.flight_takeoff_rounded,
-                    badgeIcon: Icons.luggage_rounded,
+                    icon: Icons.auto_stories_rounded,
+                    badgeIcon: Icons.group_rounded,
                     color: const Color(0xFF10B981),
                     gradientColors: const [Color(0xFF059669), Color(0xFF34D399)],
                     title: _activeTrip != null
                         ? '${_activeTrip!.countryFlag} ${_activeTrip!.title}'
-                        : 'Créer un voyage en cours ✈️',
+                        : 'Album collaboratif en cours',
                     subtitle: _activeTrip != null
                         ? '${_activeTrip!.countryName} · Du ${_activeTrip!.startDate} au ${_activeTrip!.endDate} · $collabCount souvenir(s)'
-                        : 'Aucun voyage actif · Créez l\'album partagé des vacances',
+                        : 'Créer un album partagé pour un événement ou séjour',
                     onTap: _openCollaborativeTripAlbum,
                   ),
-                  const SizedBox(height: 12),
-                  // 6. Partages & Profils Viewer (Admins)
+                  const SizedBox(height: 10),
+
+                  // 4. Partages & Profils Viewer (Admins)
                   _buildPreHomeModeCard(
                     icon: Icons.share_rounded,
                     badgeIcon: _shareState.hasAdmins ? Icons.people_rounded : Icons.warning_amber_rounded,
@@ -2216,29 +2663,15 @@ class _HomeScreenState extends State<HomeScreen> {
                     gradientColors: const [Color(0xFF7C3AED), Color(0xFFA78BFA)],
                     title: 'Partages & Profils Viewer',
                     subtitle: !_shareState.hasAdmins
-                        ? '⚠️ Configurez vos 3 emails Admin (toi, Chloé, Émeline) · ${_shareState.viewersList.length} viewer(s)'
+                        ? '⚠️ Configurez vos 3 emails Admin · ${_shareState.viewersList.length} viewer(s)'
                         : '${_shareState.viewersList.length} viewer(s) · ${_shareState.groupsList.length} groupe(s) · ${_shareState.activeShares.length} partage(s)',
                     onTap: _openViewerManagementScreen,
-                  ),
-                  const SizedBox(height: 12),
-                  // 7. Corbeille (30 jours)
-                  _buildPreHomeModeCard(
-                    icon: Icons.delete_outline_rounded,
-                    badgeIcon: Icons.schedule_rounded,
-                    color: const Color(0xFFEF4444),
-                    gradientColors: const [Color(0xFFDC2626), Color(0xFFF87171)],
-                    title: 'Corbeille (${_trashedPhotos.length})',
-                    subtitle: _trashedPhotos.isEmpty
-                        ? 'Aucun élément · Suppression auto après 30 jours'
-                        : '${_trashedPhotos.length} élément(s) conservé(s) 30 jours avant suppression Drive',
-                    onTap: _openTrashScreen,
                   ),
                 ],
               ),
             ),
           ),
         ),
-      ),
       ),
     );
   }
@@ -2380,7 +2813,7 @@ class _HomeScreenState extends State<HomeScreen> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  isVideos ? "Films & Vidéos" : "Photos de Vacances",
+                  isVideos ? "Films & Vidéos" : "Galerie Photos",
                   style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16, letterSpacing: -0.3),
                 ),
                 Text(
@@ -2392,6 +2825,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ],
         ),
         actions: [
+          _buildNotificationBellButton(),
           _buildAuthHeaderChip(compact: false),
           IconButton(
             tooltip: "Ajouter un média Google Drive",
@@ -2461,9 +2895,9 @@ class _HomeScreenState extends State<HomeScreen> {
                 _buildDesktopNavItem(
                   index: 3,
                   activeIndex: activeNavIndex,
-                  icon: Icons.travel_explore_outlined,
-                  selectedIcon: Icons.travel_explore_rounded,
-                  label: "Recherche",
+                  icon: Icons.dynamic_feed_outlined,
+                  selectedIcon: Icons.dynamic_feed_rounded,
+                  label: "Nouveautés",
                 ),
                 const Spacer(),
                 Container(
@@ -2573,10 +3007,11 @@ class _HomeScreenState extends State<HomeScreen> {
           onPressed: () => setState(() => _showPreHome = true),
         ),
         title: Text(
-          isVideos ? "Films & Vidéos" : "Photos de Vacances",
+          isVideos ? "Films & Vidéos" : "Galerie Photos",
           style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 17),
         ),
         actions: [
+          _buildNotificationBellButton(),
           _buildAuthHeaderChip(compact: true),
           IconButton(
             tooltip: "Ajouter un média Google Drive",
@@ -2627,9 +3062,9 @@ class _HomeScreenState extends State<HomeScreen> {
             label: "Années",
           ),
           NavigationDestination(
-            icon: Icon(Icons.travel_explore_outlined),
-            selectedIcon: Icon(Icons.travel_explore_rounded, color: Color(0xFFF97316)),
-            label: "Recherche",
+            icon: Icon(Icons.dynamic_feed_outlined),
+            selectedIcon: Icon(Icons.dynamic_feed_rounded, color: Color(0xFFF97316)),
+            label: "Nouveautés",
           ),
         ],
       ),
@@ -4455,17 +4890,41 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildSearchTab() {
-    return PhotoSearchScreen(
-      allPhotos: _mediaMode == 1 ? _videosOnly : _photosOnly,
-      nodesById: _nodesById,
-      gdriveUrl: _gdriveUrl,
-      likesByPhotoId: _likesByPhotoId,
-      ratingsByPhotoId: _ratingsByPhotoId,
-      currentUserEmail: _auth.email,
-      onToggleLike: _handleTogglePhotoLike,
-      onUpdateRating: _handleUpdatePhotoRating,
-      onAssignAlbum: _handleAssignAlbumToPhoto,
-      onDeletePhoto: _handleDeletePhoto,
+    final feedItems = _buildRecentAlbumFeedItems();
+    return RecentAlbumsFeed(
+      items: feedItems,
+      onOpenAlbum: (albumId) {
+        final node = _nodesById[albumId];
+        if (node != null) _openPhotosForNode(node);
+      },
+      onShareAlbum: (albumId) {
+        final node = _nodesById[albumId];
+        if (node != null) _openShareDialogForAlbum(node);
+      },
+      onOpenPhotoSearch: () {
+        Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => Scaffold(
+              appBar: AppBar(
+                backgroundColor: const Color(0xFFFFFFFF),
+                title: const Text('Rechercher un média', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+              ),
+              body: PhotoSearchScreen(
+                allPhotos: _mediaMode == 1 ? _videosOnly : _photosOnly,
+                nodesById: _nodesById,
+                gdriveUrl: _gdriveUrl,
+                likesByPhotoId: _likesByPhotoId,
+                ratingsByPhotoId: _ratingsByPhotoId,
+                currentUserEmail: _auth.email,
+                onToggleLike: _handleTogglePhotoLike,
+                onUpdateRating: _handleUpdatePhotoRating,
+                onAssignAlbum: _handleAssignAlbumToPhoto,
+                onDeletePhoto: _handleDeletePhoto,
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -4627,6 +5086,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 Navigator.of(dialogCtx).pop();
 
                 final newId = 'custom_${DateTime.now().millisecondsSinceEpoch}';
+                final createdAtNow = DateTime.now().toUtc();
                 setState(() {
                   _nodesById[newId] = AlbumNode(
                     id: newId,
@@ -4638,6 +5098,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     createdByName: _auth.isSignedIn ? _auth.shortLabel : null,
                   );
                   _customAlbumIds.add(newId);
+                  _customAlbumCreatedAtById[newId] = createdAtNow;
                   _rebuildChildrenTree();
                 });
 
@@ -4647,13 +5108,27 @@ class _HomeScreenState extends State<HomeScreen> {
                   parentId: selectedParentId,
                   isFolder: isFolder,
                 );
+                if (ok) {
+                  final notif = await NotificationService.createAlbumNotification(
+                    albumId: newId,
+                    albumName: name,
+                    isFolder: isFolder,
+                    createdByEmail: _auth.email,
+                    createdByName: _auth.shortLabel,
+                  );
+                  if (notif != null && mounted) {
+                    setState(() {
+                      _adminNotifications = [notif, ..._adminNotifications];
+                    });
+                  }
+                }
                 if (!mounted) return;
                 ScaffoldMessenger.of(context).showSnackBar(
                   SnackBar(
                     backgroundColor: const Color(0xFF1E293B),
                     content: Text(
                       ok
-                          ? '✔ "${name}" créé et synchronisé en direct avec toute la famille !'
+                          ? '✔ "$name" créé ! Les autres administrateurs ont été notifiés.'
                           : '⚠ Créé localement (exécutez scripts/supabase_schema.sql dans Supabase pour activer la sauvegarde cloud).',
                       style: const TextStyle(color: Colors.white, fontSize: 12),
                     ),
