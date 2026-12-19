@@ -30,21 +30,25 @@ class XmpSidecarService {
   }
 
   /// Génère un document XMP standard compatible RapidRAW / Lightroom / Darktable / digiKam.
-  /// [flagStatus] doit être `'pick'`, `'reject'` ou `'neutral'`.
+  /// [flagStatus] doit être `'pick'`, `'reject'`, `'choose'` ou `'neutral'`.
   static String buildXmpContent({
     required int rating,
     required String flagStatus,
     List<String> likedByNames = const [],
   }) {
     final clampedRating = rating.clamp(0, 5);
-    final normalizedFlag = (flagStatus == 'pick' || flagStatus == 'reject') ? flagStatus : 'neutral';
+    final normalizedFlag = (flagStatus == 'pick' || flagStatus == 'reject' || flagStatus == 'choose')
+        ? flagStatus
+        : 'neutral';
 
     final String? colorLabel = normalizedFlag == 'pick'
         ? 'Green'
-        : (normalizedFlag == 'reject' ? 'Red' : null);
+        : (normalizedFlag == 'reject'
+            ? 'Red'
+            : (normalizedFlag == 'choose' ? 'Yellow' : null));
     final int pickLabel = normalizedFlag == 'pick'
         ? 3
-        : (normalizedFlag == 'reject' ? 1 : 0);
+        : (normalizedFlag == 'choose' ? 2 : (normalizedFlag == 'reject' ? 1 : 0));
     final String? xmpGood = normalizedFlag == 'pick'
         ? 'true'
         : (normalizedFlag == 'reject' ? 'false' : null);
@@ -61,6 +65,8 @@ class XmpSidecarService {
       subjects.add('statut:valide');
     } else if (normalizedFlag == 'reject') {
       subjects.add('statut:rejete');
+    } else if (normalizedFlag == 'choose') {
+      subjects.add('statut:a_choisir');
     }
     if (cleanLikes.isNotEmpty) {
       subjects.add('liked');

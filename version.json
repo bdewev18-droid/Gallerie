@@ -1,6 +1,6 @@
 {
-  "version": "1.0.35",
-  "buildNumber": 36,
+  "version": "1.0.36",
+  "buildNumber": 37,
   "apkUrl": "https://github.com/bdewev18-droid/Gallerie/releases/latest/download/app-release.apk",
-  "releaseNotes": "v1.0.35 : Mode diapo plein écran bord à bord (contrôles en overlay), notation 0-5 étoiles + drapeaux Validé/Neutre/Rejeté dans tous les albums et l'album en cours sur la HP, badges visibles en galerie, et synchro asynchrone des sidecars .xmp sur Google Drive pour RapidRAW."
+  "releaseNotes": "v1.0.36 : Zoom et position conservés entre photos en diapo, 4e statut 'À choisir (?)' + Mode Comparer côte-à-côte sur séries consécutives (multi-sélection à garder, les autres passent en Rejetée), roue crantée Paramètres avec Partages/Profils intégrés et Album en cours mis en avant avec photo sur la HP."
 }

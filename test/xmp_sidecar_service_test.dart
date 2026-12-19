@@ -37,5 +37,17 @@ void main() {
       expect(xml, contains('xmpDM:good="false"'));
       expect(xml, contains('<rdf:li>statut:rejete</rdf:li>'));
     });
+
+    test('builds valid XMP for choose (?) status', () {
+      final xml = XmpSidecarService.buildXmpContent(
+        rating: 3,
+        flagStatus: 'choose',
+      );
+      expect(xml, contains('xmp:Rating="3"'));
+      expect(xml, contains('xmp:Label="Yellow"'));
+      expect(xml, contains('digiKam:PickLabel="2"'));
+      expect(xml, contains('gallerie:flagStatus="choose"'));
+      expect(xml, contains('<rdf:li>statut:a_choisir</rdf:li>'));
+    });
   });
 }
