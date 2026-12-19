@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -10,32 +11,46 @@ import 'services/app_update_service.dart';
 import 'services/cloud_sync_service.dart';
 import 'services/notification_service.dart';
 import 'services/share_service.dart';
+import 'services/upload_queue_service.dart';
 import 'widgets/album_hero_banner.dart';
 import 'widgets/notifications_sheet.dart';
 import 'widgets/recent_albums_feed.dart';
 import 'widgets/share_dialog.dart';
+import 'widgets/upload_queue_banner.dart';
 import 'widgets/viewer_home_screen.dart';
 import 'widgets/viewer_management_screen.dart';
 import 'widgets/world_map_tab.dart';
 import 'widgets/world_wonders.dart';
 
-const int appBuildNumber = 33;
-const String appVersionLabel = "1.0.32";
+const int appBuildNumber = 34;
+const String appVersionLabel = "1.0.33";
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await CloudSyncService.initialize();
+  await UploadQueueService.instance.init();
   runApp(const GallerieApp());
 }
 
 class GallerieApp extends StatelessWidget {
+  static final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
+
   const GallerieApp({super.key});
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      navigatorKey: navigatorKey,
       title: 'Medias Familly',
       debugShowCheckedModeBanner: false,
+      builder: (context, child) {
+        return Column(
+          children: [
+            Expanded(child: child ?? const SizedBox.shrink()),
+            UploadQueueBanner(navigatorKey: navigatorKey),
+          ],
+        );
+      },
       theme: ThemeData(
         useMaterial3: true,
         brightness: Brightness.light,
@@ -352,6 +367,38 @@ class _HomeScreenState extends State<HomeScreen> {
     _loadCatalog();
     _loadWonderStates();
     _checkLaunchUpdate();
+    UploadQueueService.instance.addOnRecordUploadedListener(_onBackgroundRecordUploaded);
+  }
+
+  void _onBackgroundRecordUploaded(CustomPhotoRecord rec) {
+    if (!mounted) return;
+    if (_allPhotos.any((p) => p.id == rec.id)) return;
+    final item = PhotoItem(
+      id: rec.id,
+      filename: rec.filename,
+      year: rec.year,
+      dateFolder: rec.dateFolder,
+      captureDate: rec.captureDate,
+      width: rec.width,
+      height: rec.height,
+      fileSize: rec.fileSize,
+      isVideo: rec.isVideo,
+      driveId: rec.driveId,
+      country: rec.country,
+      city: rec.city,
+      albums: rec.albums,
+      addedByName: rec.addedByName,
+      addedByEmail: rec.addedByEmail,
+    );
+    setState(() {
+      _allPhotos.insert(0, item);
+      if (item.isVideo) {
+        _videosOnly.insert(0, item);
+      } else {
+        _photosOnly.insert(0, item);
+      }
+      _recalculateAlbumCounts();
+    });
   }
 
   Future<void> _initPendingShare() async {
@@ -387,6 +434,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    UploadQueueService.instance.removeOnRecordUploadedListener(_onBackgroundRecordUploaded);
     _authSub?.cancel();
     _albumSearchController.dispose();
     _yearsSearchController.dispose();
@@ -1818,70 +1866,16 @@ class _HomeScreenState extends State<HomeScreen> {
           currentUserEmail: _auth.email,
           gdriveUrl: _gdriveUrl,
           onUploadSelectedFiles: (files, onProgress) async {
-            int done = 0;
-            for (final f in files) {
-              final bytes = f.bytes;
-              if (bytes == null) continue;
-              final lower = f.name.toLowerCase();
-              final isVid = lower.endsWith('.mp4') || lower.endsWith('.mov') || lower.endsWith('.avi');
-              final mime = isVid ? 'video/mp4' : 'image/jpeg';
-              final driveId = await CloudSyncService.uploadFileToGoogleDrive(
-                filename: f.name,
-                bytes: bytes,
-                mimeType: mime,
-                folderName: 'Medias Familly - ${trip.title}',
-              );
-              final now = DateTime.now();
-              final dFolder =
-                  '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
-              final photoId = DateTime.now().millisecondsSinceEpoch + done;
-              final rec = CustomPhotoRecord(
-                id: photoId,
-                filename: f.name,
-                year: now.year.toString(),
-                dateFolder: dFolder,
-                captureDate: now.toIso8601String(),
-                width: 0,
-                height: 0,
-                fileSize: bytes.length,
-                isVideo: isVid,
-                driveId: driveId,
-                country: trip.countryName,
-                albums: [_kCollabTripAlbumId],
-                addedByName: _auth.isSignedIn ? _auth.shortLabel : 'Invité',
-                addedByEmail: _auth.email,
-              );
-              await CloudSyncService.addCustomPhoto(rec);
-              final item = PhotoItem(
-                id: photoId,
-                filename: f.name,
-                year: now.year.toString(),
-                dateFolder: dFolder,
-                captureDate: now.toIso8601String(),
-                width: 0,
-                height: 0,
-                fileSize: bytes.length,
-                isVideo: isVid,
-                driveId: driveId,
-                country: trip.countryName,
-                albums: [_kCollabTripAlbumId],
-                addedByName: rec.addedByName,
-                addedByEmail: rec.addedByEmail,
-              );
-              if (mounted) {
-                setState(() {
-                  _allPhotos.insert(0, item);
-                  if (isVid) {
-                    _videosOnly.insert(0, item);
-                  } else {
-                    _photosOnly.insert(0, item);
-                  }
-                  _recalculateAlbumCounts();
-                });
-              }
-              done++;
-              onProgress(done, files.length);
-            }
+            await UploadQueueService.instance.enqueuePlatformFiles(
+              files: files,
+              albumId: _kCollabTripAlbumId,
+              albumName: trip.title,
+              driveFolderName: 'Medias Familly - ${trip.title}',
+              countryName: trip.countryName,
+              addedByName: _auth.isSignedIn ? _auth.shortLabel : 'Invité',
+              addedByEmail: _auth.email,
+            );
+            onProgress(files.length, files.length);
           },
           onAddViaLink: () => _showAddPhotoDialog(defaultAlbumId: _kCollabTripAlbumId),
           onTerminateTrip: () async {
@@ -4177,85 +4171,33 @@ class _HomeScreenState extends State<HomeScreen> {
     final picked = await FilePicker.platform.pickFiles(
       type: FileType.media,
       allowMultiple: true,
-      withData: true,
+      withData: kIsWeb,
     );
     if (picked == null || picked.files.isEmpty) return const [];
 
-    final uploaded = <PhotoItem>[];
     final effectiveIso = _getEffectiveCountryIsoForNode(node.id);
     final countryName = effectiveIso != null ? kCountriesByIso[effectiveIso]?.nameFr : null;
-    final total = picked.files.length;
-    onProgress?.call(0, total, picked.files.first.name);
-
-    for (int i = 0; i < total; i++) {
-      final f = picked.files[i];
-      onProgress?.call(i, total, f.name);
-      final bytes = f.bytes;
-      if (bytes == null) {
-        onProgress?.call(i + 1, total, f.name);
-        continue;
-      }
-      final lower = f.name.toLowerCase();
-      final isVid = lower.endsWith('.mp4') || lower.endsWith('.mov') || lower.endsWith('.avi');
-      final mime = isVid ? 'video/mp4' : 'image/jpeg';
-      final driveId = await CloudSyncService.uploadFileToGoogleDrive(
-        filename: f.name,
-        bytes: bytes,
-        mimeType: mime,
-        folderName: 'Medias Familly - ${node.name}',
+    final queuedCount = await UploadQueueService.instance.enqueuePlatformFiles(
+      files: picked.files,
+      albumId: node.id,
+      albumName: node.name,
+      driveFolderName: 'Medias Familly - ${node.name}',
+      countryName: countryName,
+      addedByName: _auth.isSignedIn ? _auth.shortLabel : 'Invité',
+      addedByEmail: _auth.email,
+    );
+    if (queuedCount > 0 && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: const Color(0xFF0F172A),
+          content: Text(
+            '📤 $queuedCount média(s) ajouté(s) à la file d\'envoi en tâche de fond !',
+            style: const TextStyle(color: Colors.white),
+          ),
+        ),
       );
-      final now = DateTime.now();
-      final dFolder = '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
-      final photoId = DateTime.now().millisecondsSinceEpoch + i;
-      final rec = CustomPhotoRecord(
-        id: photoId,
-        filename: f.name,
-        year: now.year.toString(),
-        dateFolder: dFolder,
-        captureDate: now.toIso8601String(),
-        width: 0,
-        height: 0,
-        fileSize: bytes.length,
-        isVideo: isVid,
-        driveId: driveId,
-        country: countryName,
-        albums: [node.id],
-        addedByName: _auth.isSignedIn ? _auth.shortLabel : 'Invité',
-        addedByEmail: _auth.email,
-      );
-      await CloudSyncService.addCustomPhoto(rec);
-      final item = PhotoItem(
-        id: photoId,
-        filename: f.name,
-        year: now.year.toString(),
-        dateFolder: dFolder,
-        captureDate: now.toIso8601String(),
-        width: 0,
-        height: 0,
-        fileSize: bytes.length,
-        isVideo: isVid,
-        driveId: driveId,
-        country: countryName,
-        albums: [node.id],
-        addedByName: rec.addedByName,
-        addedByEmail: rec.addedByEmail,
-      );
-      uploaded.add(item);
-      if (mounted) {
-        setState(() {
-          _allPhotos.insert(0, item);
-          if (isVid) {
-            _videosOnly.insert(0, item);
-          } else {
-            _photosOnly.insert(0, item);
-          }
-          _recalculateAlbumCounts();
-        });
-      }
-      onItemUploaded?.call(item);
-      onProgress?.call(i + 1, total, f.name);
     }
-    return uploaded;
+    return const [];
   }
 
   void _openPhotosForNode(AlbumNode node) {
@@ -5725,6 +5667,40 @@ class _PhotoGridScreenState extends State<PhotoGridScreen> {
   void initState() {
     super.initState();
     _coverImageUrl = widget.coverImageUrl;
+    UploadQueueService.instance.addOnRecordUploadedListener(_onQueuedRecordUploaded);
+  }
+
+  @override
+  void dispose() {
+    UploadQueueService.instance.removeOnRecordUploadedListener(_onQueuedRecordUploaded);
+    super.dispose();
+  }
+
+  void _onQueuedRecordUploaded(CustomPhotoRecord rec) {
+    if (!mounted) return;
+    final targetAlbumId = widget.albumId;
+    if (targetAlbumId == null || !rec.albums.contains(targetAlbumId)) return;
+    if (widget.photos.any((p) => p.id == rec.id)) return;
+    final item = PhotoItem(
+      id: rec.id,
+      filename: rec.filename,
+      year: rec.year,
+      dateFolder: rec.dateFolder,
+      captureDate: rec.captureDate,
+      width: rec.width,
+      height: rec.height,
+      fileSize: rec.fileSize,
+      isVideo: rec.isVideo,
+      driveId: rec.driveId,
+      country: rec.country,
+      city: rec.city,
+      albums: rec.albums,
+      addedByName: rec.addedByName,
+      addedByEmail: rec.addedByEmail,
+    );
+    setState(() {
+      widget.photos.insert(0, item);
+    });
   }
 
   String? _resolveCoverUrl() {
@@ -8625,6 +8601,23 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
   bool _isSelectionMode = false;
   final Set<int> _selectedIds = {};
 
+  @override
+  void initState() {
+    super.initState();
+    UploadQueueService.instance.addOnRecordUploadedListener(_onTripPhotoUploaded);
+  }
+
+  @override
+  void dispose() {
+    UploadQueueService.instance.removeOnRecordUploadedListener(_onTripPhotoUploaded);
+    super.dispose();
+  }
+
+  void _onTripPhotoUploaded(CustomPhotoRecord rec) {
+    if (!mounted) return;
+    setState(() {});
+  }
+
   Future<bool> _confirmWifiBeforeUpload() async {
     try {
       final results = await Connectivity().checkConnectivity();
@@ -8681,7 +8674,7 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
     final picked = await FilePicker.platform.pickFiles(
       type: FileType.media,
       allowMultiple: true,
-      withData: true,
+      withData: kIsWeb,
     );
     if (picked == null || picked.files.isEmpty || !mounted) return;
 
@@ -8703,9 +8696,9 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            backgroundColor: const Color(0xFF1E293B),
+            backgroundColor: const Color(0xFF0F172A),
             content: Text(
-              '✔ ${picked.files.length} média(s) envoyé(s) sur Drive et partagé(s) !',
+              '📤 ${picked.files.length} média(s) ajouté(s) à la file d\'envoi en tâche de fond !',
               style: const TextStyle(color: Colors.white),
             ),
           ),

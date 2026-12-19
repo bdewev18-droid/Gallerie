@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:http/http.dart' as http;
@@ -706,8 +707,17 @@ class CloudSyncService {
     }
   }
 
+  static final Map<String, String> _driveFolderIdCache = {};
+  static final Map<String, Future<String?>> _driveFolderInFlight = {};
+
+  /// Vérifie ou déclenche la session Google Drive une seule fois avant un lot d'uploads
+  static Future<bool> ensureGoogleDriveAuth() async {
+    final token = await _getGoogleDriveAccessToken();
+    return token != null && token.isNotEmpty;
+  }
+
   /// Récupère un accessToken Google OAuth autorisé pour Google Drive (drive.file)
-  static Future<String?> _getGoogleDriveAccessToken() async {
+  static Future<String?> _getGoogleDriveAccessToken({bool forceRefresh = false}) async {
     if (kIsWeb) {
       return Supabase.instance.client.auth.currentSession?.providerToken;
     }
@@ -715,6 +725,11 @@ class CloudSyncService {
     account ??= await _googleSignIn.signInSilently();
     account ??= await _googleSignIn.signIn();
     if (account == null) return null;
+    if (forceRefresh) {
+      try {
+        await account.clearAuthCache();
+      } catch (_) {}
+    }
     try {
       await _googleSignIn.requestScopes(const ['https://www.googleapis.com/auth/drive.file']);
     } catch (_) {}
@@ -722,95 +737,194 @@ class CloudSyncService {
     return auth.accessToken;
   }
 
-  /// Trouve ou crée un dossier dédié sur Google Drive
+  /// Trouve ou crée un dossier dédié sur Google Drive (avec cache mémoire + déduplication concurrente)
   static Future<String?> _ensureDriveFolder(String token, String folderName) async {
-    try {
-      final safeName = folderName.replaceAll("'", "\\'");
-      final q = Uri.encodeQueryComponent(
-        "name='$safeName' and mimeType='application/vnd.google-apps.folder' and trashed=false",
-      );
-      final searchResp = await http
-          .get(
-            Uri.parse('https://www.googleapis.com/drive/v3/files?q=$q&fields=files(id,name)'),
-            headers: {'Authorization': 'Bearer $token'},
-          )
-          .timeout(const Duration(seconds: 10));
-      if (searchResp.statusCode == 200) {
-        final data = jsonDecode(searchResp.body) as Map<String, dynamic>;
-        final files = (data['files'] as List<dynamic>?) ?? const [];
-        if (files.isNotEmpty) {
-          return (files.first as Map<String, dynamic>)['id']?.toString();
+    final key = folderName.trim();
+    if (key.isEmpty) return null;
+    final cached = _driveFolderIdCache[key];
+    if (cached != null && cached.isNotEmpty) return cached;
+
+    final inFlight = _driveFolderInFlight[key];
+    if (inFlight != null) return inFlight;
+
+    final future = () async {
+      try {
+        final safeName = key.replaceAll("'", "\\'");
+        final q = Uri.encodeQueryComponent(
+          "name='$safeName' and mimeType='application/vnd.google-apps.folder' and trashed=false",
+        );
+        final searchResp = await http
+            .get(
+              Uri.parse('https://www.googleapis.com/drive/v3/files?q=$q&fields=files(id,name)'),
+              headers: {'Authorization': 'Bearer $token'},
+            )
+            .timeout(const Duration(seconds: 15));
+        if (searchResp.statusCode == 200) {
+          final data = jsonDecode(searchResp.body) as Map<String, dynamic>;
+          final files = (data['files'] as List<dynamic>?) ?? const [];
+          if (files.isNotEmpty) {
+            final id = (files.first as Map<String, dynamic>)['id']?.toString();
+            if (id != null && id.isNotEmpty) {
+              _driveFolderIdCache[key] = id;
+              return id;
+            }
+          }
         }
-      }
-      final createResp = await http
-          .post(
-            Uri.parse('https://www.googleapis.com/drive/v3/files?fields=id'),
-            headers: {
-              'Authorization': 'Bearer $token',
-              'Content-Type': 'application/json',
-            },
-            body: jsonEncode({
-              'name': folderName,
-              'mimeType': 'application/vnd.google-apps.folder',
-            }),
-          )
-          .timeout(const Duration(seconds: 10));
-      if (createResp.statusCode >= 200 && createResp.statusCode < 300) {
-        final created = jsonDecode(createResp.body) as Map<String, dynamic>;
-        return created['id']?.toString();
-      }
-    } catch (_) {}
-    return null;
+        final createResp = await http
+            .post(
+              Uri.parse('https://www.googleapis.com/drive/v3/files?fields=id'),
+              headers: {
+                'Authorization': 'Bearer $token',
+                'Content-Type': 'application/json',
+              },
+              body: jsonEncode({
+                'name': key,
+                'mimeType': 'application/vnd.google-apps.folder',
+              }),
+            )
+            .timeout(const Duration(seconds: 15));
+        if (createResp.statusCode >= 200 && createResp.statusCode < 300) {
+          final created = jsonDecode(createResp.body) as Map<String, dynamic>;
+          final id = created['id']?.toString();
+          if (id != null && id.isNotEmpty) {
+            _driveFolderIdCache[key] = id;
+            return id;
+          }
+        }
+      } catch (_) {}
+      return null;
+    }();
+
+    _driveFolderInFlight[key] = future;
+    try {
+      return await future;
+    } finally {
+      _driveFolderInFlight.remove(key);
+    }
   }
 
-  /// Envoie un fichier (photo/vidéo) vers Google Drive (dans un dossier dédié) et le rend lisible par la famille
+  /// Envoie un fichier (photo/vidéo) vers Google Drive en streaming (uploadType=resumable)
+  /// pour éviter toute surcharge RAM (OOM) même sur de gros lots de 200+ photos ou vidéos.
   static Future<String> uploadFileToGoogleDrive({
     required String filename,
-    required List<int> bytes,
+    String? filePath,
+    Uint8List? bytes,
     String mimeType = 'image/jpeg',
     String? folderName,
   }) async {
-    final token = await _getGoogleDriveAccessToken();
+    final useFileStream = !kIsWeb && filePath != null && filePath.isNotEmpty;
+    File? localFile;
+    int contentLength = 0;
+
+    if (useFileStream) {
+      localFile = File(filePath);
+      if (!await localFile.exists()) {
+        throw StateError('Fichier local introuvable : $filename');
+      }
+      contentLength = await localFile.length();
+    } else if (bytes != null) {
+      contentLength = bytes.length;
+    } else {
+      throw StateError('Aucune donnée à envoyer pour $filename');
+    }
+
+    var token = await _getGoogleDriveAccessToken();
     if (token == null || token.isEmpty) {
       throw StateError(
         'Session Google Drive requise : déconnectez-vous puis reconnectez-vous avec Google pour autoriser l\'envoi vers Drive.',
       );
     }
 
-    String? parentFolderId;
-    if (folderName != null && folderName.trim().isNotEmpty) {
-      parentFolderId = await _ensureDriveFolder(token, folderName.trim());
+    Future<http.Response> initResumableSession(String accessToken) async {
+      String? parentFolderId;
+      if (folderName != null && folderName.trim().isNotEmpty) {
+        parentFolderId = await _ensureDriveFolder(accessToken, folderName.trim());
+      }
+      final metaJson = jsonEncode({
+        'name': filename,
+        'mimeType': mimeType,
+        if (parentFolderId != null) 'parents': [parentFolderId],
+      });
+      return http
+          .post(
+            Uri.parse('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id'),
+            headers: {
+              'Authorization': 'Bearer $accessToken',
+              'Content-Type': 'application/json; charset=UTF-8',
+              'X-Upload-Content-Type': mimeType,
+              'X-Upload-Content-Length': '$contentLength',
+            },
+            body: metaJson,
+          )
+          .timeout(const Duration(seconds: 30));
     }
 
-    final boundary = 'gallerie_upload_${DateTime.now().millisecondsSinceEpoch}';
-    final metaJson = jsonEncode({
-      'name': filename,
-      'mimeType': mimeType,
-      if (parentFolderId != null) 'parents': [parentFolderId],
-    });
-    final bodyBytes = <int>[
-      ...utf8.encode('--$boundary\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n$metaJson\r\n'),
-      ...utf8.encode('--$boundary\r\nContent-Type: $mimeType\r\n\r\n'),
-      ...bytes,
-      ...utf8.encode('\r\n--$boundary--\r\n'),
-    ];
-
-    final uploadResp = await http
-        .post(
-          Uri.parse('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id'),
-          headers: {
-            'Authorization': 'Bearer $token',
-            'Content-Type': 'multipart/related; boundary=$boundary',
-          },
-          body: bodyBytes,
-        )
-        .timeout(const Duration(seconds: 60));
-
-    if (uploadResp.statusCode < 200 || uploadResp.statusCode >= 300) {
-      throw StateError('Erreur Google Drive (${uploadResp.statusCode}) : ${uploadResp.body}');
+    var initResp = await initResumableSession(token);
+    if (initResp.statusCode == 401) {
+      // Token expiré pendant un gros lot : rafraîchissement automatique
+      final refreshed = await _getGoogleDriveAccessToken(forceRefresh: true);
+      if (refreshed != null && refreshed.isNotEmpty) {
+        token = refreshed;
+        initResp = await initResumableSession(token);
+      }
     }
 
-    final parsed = jsonDecode(uploadResp.body) as Map<String, dynamic>;
+    if (initResp.statusCode < 200 || initResp.statusCode >= 300) {
+      throw StateError('Erreur init Google Drive (${initResp.statusCode}) : ${initResp.body}');
+    }
+
+    final sessionUri = initResp.headers['location'];
+    if (sessionUri == null || sessionUri.isEmpty) {
+      throw StateError('URI de session Google Drive manquante.');
+    }
+
+    final uploadTimeout = Duration(seconds: contentLength > 15 * 1024 * 1024 ? 300 : 120);
+    int uploadStatusCode;
+    String uploadBody;
+
+    if (useFileStream && localFile != null) {
+      final client = http.Client();
+      try {
+        final req = http.StreamedRequest('PUT', Uri.parse(sessionUri));
+        req.headers['Content-Type'] = mimeType;
+        req.headers['Content-Length'] = '$contentLength';
+        final responseFuture = client.send(req);
+        try {
+          await for (final chunk in localFile.openRead()) {
+            req.sink.add(chunk);
+          }
+          await req.sink.close();
+        } catch (e) {
+          req.sink.addError(e);
+          await req.sink.close();
+          rethrow;
+        }
+        final streamedResp = await responseFuture.timeout(uploadTimeout);
+        uploadStatusCode = streamedResp.statusCode;
+        uploadBody = await streamedResp.stream.bytesToString();
+      } finally {
+        client.close();
+      }
+    } else {
+      final putResp = await http
+          .put(
+            Uri.parse(sessionUri),
+            headers: {
+              'Content-Type': mimeType,
+              'Content-Length': '$contentLength',
+            },
+            body: bytes,
+          )
+          .timeout(uploadTimeout);
+      uploadStatusCode = putResp.statusCode;
+      uploadBody = putResp.body;
+    }
+
+    if (uploadStatusCode < 200 || uploadStatusCode >= 300) {
+      throw StateError('Erreur Google Drive ($uploadStatusCode) : $uploadBody');
+    }
+
+    final parsed = jsonDecode(uploadBody) as Map<String, dynamic>;
     final fileId = parsed['id']?.toString();
     if (fileId == null || fileId.isEmpty) {
       throw StateError('ID Google Drive manquant après envoi.');
@@ -827,7 +941,7 @@ class CloudSyncService {
             },
             body: jsonEncode({'role': 'reader', 'type': 'anyone'}),
           )
-          .timeout(const Duration(seconds: 8));
+          .timeout(const Duration(seconds: 10));
     } catch (_) {}
 
     return fileId;

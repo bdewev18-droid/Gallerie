@@ -1,6 +1,6 @@
 {
-  "version": "1.0.32",
-  "buildNumber": 33,
+  "version": "1.0.33",
+  "buildNumber": 34,
   "apkUrl": "https://github.com/bdewev18-droid/Gallerie/releases/latest/download/app-release.apk",
-  "releaseNotes": "v1.0.32 : Nouvelle HP familiale épurée (paramètres pliables avec croix, dernier album à la une), notifications in-app entre admins à la création d'albums, et flux Nouveautés remplaçant l'onglet Recherche."
+  "releaseNotes": "v1.0.33 : Upload en tâche de fond fiable pour gros lots (200+ photos) sans crash mémoire, streaming Google Drive resumable, notification Android de progression, pause/reprise et retry automatique."
 }

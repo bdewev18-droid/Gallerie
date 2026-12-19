@@ -1,6 +1,11 @@
 package com.dewevre.gallerie
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -8,6 +13,10 @@ import io.flutter.plugin.common.MethodChannel
 import java.io.File
 
 class MainActivity : FlutterActivity() {
+    companion object {
+        private const val REQ_POST_NOTIFICATIONS = 4205
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
@@ -46,6 +55,86 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     } catch (e: Exception) {
                         result.error("INSTALL_ERROR", e.message, null)
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "medias_familly/upload_service"
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "requestNotificationPermission" -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        val granted = ContextCompat.checkSelfPermission(
+                            this,
+                            Manifest.permission.POST_NOTIFICATIONS
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (!granted) {
+                            ActivityCompat.requestPermissions(
+                                this,
+                                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                                REQ_POST_NOTIFICATIONS
+                            )
+                        }
+                        result.success(granted)
+                    } else {
+                        result.success(true)
+                    }
+                }
+                "startService" -> {
+                    try {
+                        val total = call.argument<Int>("total") ?: 0
+                        val done = call.argument<Int>("done") ?: 0
+                        val failed = call.argument<Int>("failed") ?: 0
+                        val currentFile = call.argument<String>("currentFile") ?: ""
+                        val intent = Intent(this, UploadForegroundService::class.java).apply {
+                            action = UploadForegroundService.ACTION_START
+                            putExtra(UploadForegroundService.EXTRA_TOTAL, total)
+                            putExtra(UploadForegroundService.EXTRA_DONE, done)
+                            putExtra(UploadForegroundService.EXTRA_FAILED, failed)
+                            putExtra(UploadForegroundService.EXTRA_CURRENT_FILE, currentFile)
+                        }
+                        ContextCompat.startForegroundService(this, intent)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("START_SERVICE_ERROR", e.message, null)
+                    }
+                }
+                "updateProgress" -> {
+                    try {
+                        val total = call.argument<Int>("total") ?: 0
+                        val done = call.argument<Int>("done") ?: 0
+                        val failed = call.argument<Int>("failed") ?: 0
+                        val currentFile = call.argument<String>("currentFile") ?: ""
+                        val intent = Intent(this, UploadForegroundService::class.java).apply {
+                            action = UploadForegroundService.ACTION_UPDATE
+                            putExtra(UploadForegroundService.EXTRA_TOTAL, total)
+                            putExtra(UploadForegroundService.EXTRA_DONE, done)
+                            putExtra(UploadForegroundService.EXTRA_FAILED, failed)
+                            putExtra(UploadForegroundService.EXTRA_CURRENT_FILE, currentFile)
+                        }
+                        startService(intent)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("UPDATE_SERVICE_ERROR", e.message, null)
+                    }
+                }
+                "stopService" -> {
+                    try {
+                        val summary = call.argument<String>("summary")
+                        val intent = Intent(this, UploadForegroundService::class.java).apply {
+                            action = UploadForegroundService.ACTION_STOP
+                            if (summary != null) {
+                                putExtra(UploadForegroundService.EXTRA_SUMMARY, summary)
+                            }
+                        }
+                        startService(intent)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("STOP_SERVICE_ERROR", e.message, null)
                     }
                 }
                 else -> result.notImplemented()
