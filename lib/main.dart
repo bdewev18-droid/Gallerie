@@ -16,6 +16,7 @@ import 'services/upload_queue_service.dart';
 import 'services/xmp_sidecar_service.dart';
 import 'widgets/album_hero_banner.dart';
 import 'widgets/compare_photos_screen.dart';
+import 'widgets/folder_tree_picker.dart';
 import 'widgets/france_map.dart';
 import 'widgets/notifications_sheet.dart';
 import 'widgets/photo_editor_screen.dart';
@@ -28,8 +29,8 @@ import 'widgets/viewer_management_screen.dart';
 import 'widgets/world_map_tab.dart';
 import 'widgets/world_wonders.dart';
 
-const int appBuildNumber = 44;
-const String appVersionLabel = "1.0.43";
+const int appBuildNumber = 45;
+const String appVersionLabel = "1.0.44";
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -1293,6 +1294,11 @@ class _HomeScreenState extends State<HomeScreen> {
             if (ts != null) {
               _customAlbumCreatedAtById[ca.id] = DateTime.fromMillisecondsSinceEpoch(ts, isUtc: true);
             }
+          } else if (ca.id.startsWith('trip_')) {
+            final ts = int.tryParse(ca.id.substring('trip_'.length));
+            if (ts != null) {
+              _customAlbumCreatedAtById[ca.id] = DateTime.fromMillisecondsSinceEpoch(ts, isUtc: true);
+            }
           }
           final existing = _nodesById[ca.id];
           _nodesById[ca.id] = AlbumNode(
@@ -2130,8 +2136,8 @@ class _HomeScreenState extends State<HomeScreen> {
           onAddViaLink: () => _showAddPhotoDialog(defaultAlbumId: _kCollabTripAlbumId),
           initialOrderConfig: _albumOrderById[_kCollabTripAlbumId],
           onSaveTripOrder: (cfg) => _handleSaveAlbumOrder(_kCollabTripAlbumId, cfg),
-          destinationFolders: _nodesById.values.where((n) => n.isFolder).toList()
-            ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase())),
+          destinationFolders: _buildFolderTreeNodes(),
+          yearsRootId: _kYearsRootId,
           onArchiveAndFinishTrip: (albumName, parentFolderId) async {
             final newAlbumId = 'trip_${DateTime.now().millisecondsSinceEpoch}';
             final tripPhotos = _allPhotos.where((p) => p.albums.contains(_kCollabTripAlbumId)).toList();
@@ -2148,6 +2154,8 @@ class _HomeScreenState extends State<HomeScreen> {
 
             setState(() {
               _nodesById[newAlbumId] = newNode;
+              _customAlbumIds.add(newAlbumId);
+              _customAlbumCreatedAtById[newAlbumId] = DateTime.now().toUtc();
               if (trip.countryIso.isNotEmpty) {
                 _albumCountryIsoById[newAlbumId] = trip.countryIso;
               }
@@ -2202,7 +2210,12 @@ class _HomeScreenState extends State<HomeScreen> {
               isDeleted: true,
             );
             if (!mounted) return;
-            final parentLabel = parentFolderId != null ? (_nodesById[parentFolderId]?.name ?? 'Dossier') : 'Racine';
+            final folderMap = {for (final f in _buildFolderTreeNodes()) f.id: f};
+            final parentLabel = buildFolderBreadcrumb(
+              folderId: parentFolderId,
+              foldersById: folderMap,
+              yearsRootId: _kYearsRootId,
+            );
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(
                 backgroundColor: const Color(0xFF0F172A),
@@ -2434,6 +2447,10 @@ class _HomeScreenState extends State<HomeScreen> {
       if (explicit != null) return explicit;
       if (n.id.startsWith('custom_')) {
         final ts = int.tryParse(n.id.substring('custom_'.length));
+        if (ts != null) return DateTime.fromMillisecondsSinceEpoch(ts, isUtc: true);
+      }
+      if (n.id.startsWith('trip_')) {
+        final ts = int.tryParse(n.id.substring('trip_'.length));
         if (ts != null) return DateTime.fromMillisecondsSinceEpoch(ts, isUtc: true);
       }
       return null;
@@ -5185,14 +5202,24 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  List<FolderTreeNode> _buildFolderTreeNodes({Set<String> excludeIds = const {}}) {
+    return _nodesById.values
+        .where((f) => f.isFolder && !excludeIds.contains(f.id) && f.id != _kPhotosWrapperId)
+        .map(
+          (f) => FolderTreeNode(
+            id: f.id,
+            name: f.name,
+            parentId: f.parentId == _kPhotosWrapperId ? null : f.parentId,
+            isInYearsTree: _isInsideYearsTree(f.id),
+          ),
+        )
+        .toList();
+  }
+
   Future<void> _showMoveNodeDialog(AlbumNode node) async {
     final descendants = _getAllDescendantAlbumIds(node.id);
-    final candidateFolders = _nodesById.values
-        .where((f) => f.isFolder && !descendants.contains(f.id) && f.id != _kYearsRootId)
-        .toList()
-      ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
-
-    String? selectedParentId = node.parentId;
+    final folderTreeNodes = _buildFolderTreeNodes(excludeIds: descendants);
+    String? selectedParentId = node.parentId == _kPhotosWrapperId ? null : node.parentId;
 
     await showDialog<void>(
       context: context,
@@ -5205,44 +5232,16 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           title: Text(
             'Déplacer "${node.name}"',
-            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: const Color(0xFF1E293B)),
+            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Color(0xFF1E293B)),
           ),
           content: SizedBox(
-            width: 400,
-            child: DropdownButtonFormField<String?>(
-              value: selectedParentId == null ||
-                      selectedParentId == _kYearsRootId ||
-                      candidateFolders.any((f) => f.id == selectedParentId)
-                  ? selectedParentId
-                  : null,
-              isExpanded: true,
-              dropdownColor: const Color(0xFFF6EFE2),
-              decoration: InputDecoration(
-                labelText: "Nouveau dossier parent",
-                filled: true,
-                fillColor: const Color(0xFFF6EFE2),
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-              ),
-              items: [
-                const DropdownMenuItem<String?>(
-                  value: null,
-                  child: Text("📁 Racine de Thématiques"),
-                ),
-                const DropdownMenuItem<String?>(
-                  value: _kYearsRootId,
-                  child: Text("📅 Racine de Années (00 - Années)"),
-                ),
-                ...candidateFolders.map(
-                  (f) => DropdownMenuItem<String?>(
-                    value: f.id,
-                    child: Text(
-                      "${_isInsideYearsTree(f.id) ? '📅' : '📁'} ${f.name}",
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ),
-              ],
+            width: 440,
+            child: HierarchicalFolderPicker(
+              folders: folderTreeNodes,
+              yearsRootId: _kYearsRootId,
+              selectedFolderId: selectedParentId,
               onChanged: (val) => setDialogState(() => selectedParentId = val),
+              height: 310,
             ),
           ),
           actions: [
@@ -6519,6 +6518,16 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  Future<({int synced, int total})> _syncTrashedPhotosToDrive(List<PhotoItem> items) async {
+    final withDrive = items.where((p) => p.driveId != null && p.driveId!.isNotEmpty).toList();
+    int synced = 0;
+    for (final p in withDrive) {
+      final ok = await CloudSyncService.setGoogleDriveFileTrashed(p.driveId!, trashed: true);
+      if (ok) synced++;
+    }
+    return (synced: synced, total: withDrive.length);
+  }
+
   Future<void> _openTrashScreen() async {
     await Navigator.push(
       context,
@@ -6528,6 +6537,7 @@ class _HomeScreenState extends State<HomeScreen> {
           trashedAtByPhotoId: _trashedAtByPhotoId,
           onRestore: _restoreFromTrash,
           onEmptyOrDeletePermanent: _permanentlyPurgePhotos,
+          onSyncDriveTrash: _syncTrashedPhotosToDrive,
         ),
       ),
     );
@@ -10494,7 +10504,8 @@ class _ActiveTripScreen extends StatefulWidget {
   final Future<void> Function() onAddViaLink;
   final AlbumOrderConfig? initialOrderConfig;
   final Future<void> Function(AlbumOrderConfig config)? onSaveTripOrder;
-  final List<AlbumNode> destinationFolders;
+  final List<FolderTreeNode> destinationFolders;
+  final String yearsRootId;
   final Future<void> Function(String albumName, String? parentFolderId)? onArchiveAndFinishTrip;
   final Future<void> Function() onTerminateTrip;
   final Future<void> Function(List<PhotoItem> photos) onBulkDeleteTripPhotos;
@@ -10516,6 +10527,7 @@ class _ActiveTripScreen extends StatefulWidget {
     this.initialOrderConfig,
     this.onSaveTripOrder,
     this.destinationFolders = const [],
+    this.yearsRootId = '11335cb33a134da79410f393dc77c9b2',
     this.onArchiveAndFinishTrip,
     required this.onTerminateTrip,
     required this.onBulkDeleteTripPhotos,
@@ -10935,33 +10947,12 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
                       ),
                     ),
                     const SizedBox(height: 12),
-                    DropdownButtonFormField<String?>(
-                      initialValue: selectedParentId,
-                      isExpanded: true,
-                      decoration: InputDecoration(
-                        labelText: 'Déplacer dans le dossier',
-                        isDense: true,
-                        filled: true,
-                        fillColor: const Color(0xFFF8FAFC),
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                      ),
-                      items: [
-                        const DropdownMenuItem<String?>(
-                          value: null,
-                          child: Text('📁 Racine (Thématiques)'),
-                        ),
-                        ...widget.destinationFolders.map(
-                          (f) => DropdownMenuItem<String?>(
-                            value: f.id,
-                            child: Text(
-                              '📁 ${f.name}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        ),
-                      ],
+                    HierarchicalFolderPicker(
+                      folders: widget.destinationFolders,
+                      yearsRootId: widget.yearsRootId,
+                      selectedFolderId: selectedParentId,
                       onChanged: (val) => setDialogState(() => selectedParentId = val),
+                      height: 260,
                     ),
                   ],
                 ],
@@ -12148,12 +12139,14 @@ class _TrashScreen extends StatefulWidget {
   final Map<int, DateTime> trashedAtByPhotoId;
   final Future<void> Function(PhotoItem photo) onRestore;
   final Future<void> Function(List<PhotoItem> photos) onEmptyOrDeletePermanent;
+  final Future<({int synced, int total})> Function(List<PhotoItem> photos)? onSyncDriveTrash;
 
   const _TrashScreen({
     required this.getTrashedPhotos,
     required this.trashedAtByPhotoId,
     required this.onRestore,
     required this.onEmptyOrDeletePermanent,
+    this.onSyncDriveTrash,
   });
 
   @override
@@ -12162,6 +12155,47 @@ class _TrashScreen extends StatefulWidget {
 
 class _TrashScreenState extends State<_TrashScreen> {
   bool _isPurging = false;
+  bool _isSyncingDrive = false;
+  String? _driveSyncStatus;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && widget.getTrashedPhotos().isNotEmpty) {
+        _runDriveTrashSync(silent: true);
+      }
+    });
+  }
+
+  Future<void> _runDriveTrashSync({bool silent = false}) async {
+    if (_isSyncingDrive || widget.onSyncDriveTrash == null) return;
+    final items = List<PhotoItem>.from(widget.getTrashedPhotos());
+    if (items.isEmpty) return;
+    setState(() {
+      _isSyncingDrive = true;
+      _driveSyncStatus = 'Synchronisation des originaux vers la corbeille Google Drive...';
+    });
+    final res = await widget.onSyncDriveTrash!(items);
+    if (!mounted) return;
+    final msg = res.total == 0
+        ? null
+        : (res.synced == res.total
+            ? '✔ ${res.synced}/${res.total} original(aux) placé(s) en corbeille Google Drive.'
+            : '⚠ ${res.synced}/${res.total} original(aux) synchronisé(s) avec la corbeille Drive (connectez Google Drive si besoin).');
+    setState(() {
+      _isSyncingDrive = false;
+      _driveSyncStatus = msg;
+    });
+    if (!silent && msg != null) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(
+          backgroundColor: const Color(0xFF1E293B),
+          content: Text(msg, style: const TextStyle(color: Colors.white, fontSize: 12)),
+        ),
+      );
+    }
+  }
 
   int _daysRemaining(int photoId) {
     final dt = widget.trashedAtByPhotoId[photoId];
@@ -12240,20 +12274,44 @@ class _TrashScreenState extends State<_TrashScreen> {
             width: double.infinity,
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
             color: const Color(0xFFFFF7E8),
-            child: const Row(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Icon(Icons.schedule_rounded, size: 16, color: Color(0xFFF97316)),
-                SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    'Conservés 30 jours, puis supprimés automatiquement de l\'app et de Google Drive à l\'ouverture.',
-                    style: TextStyle(fontSize: 11.5, color: Color(0xFF475569)),
-                  ),
+                Row(
+                  children: [
+                    const Icon(Icons.schedule_rounded, size: 16, color: Color(0xFFF97316)),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Text(
+                        'Conservés 30 jours, puis supprimés automatiquement de l\'app et de Google Drive à l\'ouverture.',
+                        style: TextStyle(fontSize: 11.5, color: Color(0xFF475569)),
+                      ),
+                    ),
+                    if (items.isNotEmpty && widget.onSyncDriveTrash != null)
+                      TextButton.icon(
+                        style: TextButton.styleFrom(
+                          foregroundColor: const Color(0xFF0EA5E9),
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        onPressed: _isSyncingDrive ? null : () => _runDriveTrashSync(silent: false),
+                        icon: const Icon(Icons.cloud_sync_outlined, size: 16),
+                        label: const Text('Sync Drive', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
+                      ),
+                  ],
                 ),
+                if (_driveSyncStatus != null) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    _driveSyncStatus!,
+                    style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Color(0xFF0F766E)),
+                  ),
+                ],
               ],
             ),
           ),
-          if (_isPurging) const LinearProgressIndicator(color: Color(0xFFEF4444)),
+          if (_isPurging || _isSyncingDrive)
+            LinearProgressIndicator(color: _isPurging ? const Color(0xFFEF4444) : const Color(0xFF0EA5E9)),
           Expanded(
             child: items.isEmpty
                 ? const Center(

@@ -5,9 +5,11 @@ import '../services/photo_edit_service.dart';
 
 enum CropGridOverlayMode { ruleOfThirds, fineGrid, diagonals, none }
 
+final Map<String, double> _kResolvedAspectCache = {};
+
 /// Renders an image with non-destructive [PhotoEditSettings] (crop, rotation,
 /// flip, horizon straighten, and Lightroom-style color matrix) at 60fps on Web & Mobile.
-class EditedPhotoImage extends StatelessWidget {
+class EditedPhotoImage extends StatefulWidget {
   final String imageUrl;
   final PhotoEditSettings? settings;
   final double? naturalAspectRatio; // width / height of original photo
@@ -26,19 +28,98 @@ class EditedPhotoImage extends StatelessWidget {
   });
 
   @override
+  State<EditedPhotoImage> createState() => _EditedPhotoImageState();
+}
+
+class _EditedPhotoImageState extends State<EditedPhotoImage> {
+  double? _resolvedAspect;
+  ImageStream? _stream;
+  ImageStreamListener? _listener;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncAspectResolution();
+  }
+
+  @override
+  void didUpdateWidget(covariant EditedPhotoImage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.imageUrl != widget.imageUrl ||
+        oldWidget.naturalAspectRatio != widget.naturalAspectRatio ||
+        oldWidget.settings?.hasCrop != widget.settings?.hasCrop) {
+      _syncAspectResolution();
+    }
+  }
+
+  @override
+  void dispose() {
+    _detachStream();
+    super.dispose();
+  }
+
+  void _detachStream() {
+    if (_stream != null && _listener != null) {
+      _stream!.removeListener(_listener!);
+    }
+    _stream = null;
+    _listener = null;
+  }
+
+  void _syncAspectResolution() {
+    _detachStream();
+    final cached = _kResolvedAspectCache[widget.imageUrl];
+    if (cached != null) {
+      _resolvedAspect = cached;
+      return;
+    }
+    if (widget.settings == null || !widget.settings!.hasCrop) {
+      return;
+    }
+    try {
+      final stream = NetworkImage(widget.imageUrl).resolve(ImageConfiguration.empty);
+      final listener = ImageStreamListener(
+        (info, _) {
+          final w = info.image.width;
+          final h = info.image.height;
+          if (w > 0 && h > 0) {
+            final ratio = w / h;
+            _kResolvedAspectCache[widget.imageUrl] = ratio;
+            if (mounted && _resolvedAspect != ratio) {
+              setState(() => _resolvedAspect = ratio);
+            }
+          }
+          _detachStream();
+        },
+        onError: (_, __) => _detachStream(),
+      );
+      _stream = stream;
+      _listener = listener;
+      stream.addListener(listener);
+    } catch (_) {}
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final s = settings;
+    final s = widget.settings;
+    final effectiveAspect = (_resolvedAspect != null && _resolvedAspect! > 0.05)
+        ? _resolvedAspect!
+        : (widget.naturalAspectRatio != null && widget.naturalAspectRatio! > 0.05
+            ? widget.naturalAspectRatio!
+            : null);
+    final hasKnownAspect = effectiveAspect != null;
+
     Widget img = Image.network(
-      imageUrl,
-      fit: (s != null && s.hasCrop) ? BoxFit.fill : fit,
-      errorBuilder: errorBuilder ??
+      widget.imageUrl,
+      fit: (s != null && s.hasCrop && hasKnownAspect) ? BoxFit.fill : widget.fit,
+      errorBuilder: widget.errorBuilder ??
           (_, __, ___) => Container(
                 color: const Color(0xFF1E293B),
                 child: const Center(
                   child: Icon(Icons.broken_image_outlined, size: 32, color: Color(0xFF64748B)),
                 ),
               ),
-      loadingBuilder: loadingBuilder,
+      loadingBuilder: widget.loadingBuilder,
     );
 
     if (s == null || s.isIdentity) {
@@ -72,8 +153,8 @@ class EditedPhotoImage extends StatelessWidget {
       );
     }
 
-    // 4. Normalized crop rectangle
-    if (s.hasCrop) {
+    // 4. Normalized crop rectangle (only once true image aspect ratio is known to avoid distortion)
+    if (s.hasCrop && effectiveAspect != null) {
       final cw = (s.cropRight - s.cropLeft).clamp(0.05, 1.0);
       final ch = (s.cropBottom - s.cropTop).clamp(0.05, 1.0);
       final ax = (1.0 - cw).abs() < 0.0001
@@ -83,10 +164,7 @@ class EditedPhotoImage extends StatelessWidget {
           ? 0.0
           : ((2.0 * s.cropTop) / (1.0 - ch) - 1.0).clamp(-1.0, 1.0);
 
-      final baseRaw = (naturalAspectRatio != null && naturalAspectRatio! > 0.05)
-          ? naturalAspectRatio!
-          : 4.0 / 3.0;
-      final rotatedAspect = (s.quarterTurns % 2 == 1) ? (1.0 / baseRaw) : baseRaw;
+      final rotatedAspect = (s.quarterTurns % 2 == 1) ? (1.0 / effectiveAspect) : effectiveAspect;
       final croppedAspect = (rotatedAspect * cw / ch).clamp(0.15, 8.0);
 
       final croppedChild = ClipRect(
@@ -98,7 +176,7 @@ class EditedPhotoImage extends StatelessWidget {
         ),
       );
 
-      if (fit == BoxFit.cover) {
+      if (widget.fit == BoxFit.cover) {
         return ClipRect(
           child: FittedBox(
             fit: BoxFit.cover,
@@ -263,13 +341,61 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen> {
   Offset? _dragStartLocal;
   Rect? _dragStartCrop;
 
+  double? _decodedAspect;
+  ImageStream? _aspectStream;
+  ImageStreamListener? _aspectListener;
+
   @override
   void initState() {
     super.initState();
     _settings = widget.initialSettings;
+    _decodedAspect = _kResolvedAspectCache[widget.imageUrl];
+    _resolveDecodedImageAspect();
+  }
+
+  @override
+  void dispose() {
+    _detachAspectStream();
+    super.dispose();
+  }
+
+  void _detachAspectStream() {
+    if (_aspectStream != null && _aspectListener != null) {
+      _aspectStream!.removeListener(_aspectListener!);
+    }
+    _aspectStream = null;
+    _aspectListener = null;
+  }
+
+  void _resolveDecodedImageAspect() {
+    _detachAspectStream();
+    try {
+      final stream = NetworkImage(widget.imageUrl).resolve(ImageConfiguration.empty);
+      final listener = ImageStreamListener(
+        (info, _) {
+          final w = info.image.width;
+          final h = info.image.height;
+          if (w > 0 && h > 0) {
+            final ratio = w / h;
+            _kResolvedAspectCache[widget.imageUrl] = ratio;
+            if (mounted && _decodedAspect != ratio) {
+              setState(() => _decodedAspect = ratio);
+            }
+          }
+          _detachAspectStream();
+        },
+        onError: (_, __) => _detachAspectStream(),
+      );
+      _aspectStream = stream;
+      _aspectListener = listener;
+      stream.addListener(listener);
+    } catch (_) {}
   }
 
   double get _baseNaturalAspect {
+    if (_decodedAspect != null && _decodedAspect! > 0.05) {
+      return _decodedAspect!;
+    }
     if (widget.imageWidth > 0 && widget.imageHeight > 0) {
       return widget.imageWidth / widget.imageHeight;
     }
