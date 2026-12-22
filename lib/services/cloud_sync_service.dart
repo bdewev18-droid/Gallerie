@@ -1100,6 +1100,28 @@ class CloudSyncService {
     }
   }
 
+  /// Déplace un fichier Google Drive vers la corbeille (trashed=true) ou le restaure (trashed=false)
+  static Future<bool> setGoogleDriveFileTrashed(String fileId, {required bool trashed}) async {
+    try {
+      final token = await _getGoogleDriveAccessToken();
+      if (token == null || token.isEmpty) return false;
+      final resp = await http
+          .patch(
+            Uri.parse('https://www.googleapis.com/drive/v3/files/$fileId'),
+            headers: {
+              'Authorization': 'Bearer $token',
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode({'trashed': trashed}),
+          )
+          .timeout(const Duration(seconds: 10));
+      return (resp.statusCode >= 200 && resp.statusCode < 300) || (trashed && resp.statusCode == 404);
+    } catch (e) {
+      debugPrint('CloudSyncService.setGoogleDriveFileTrashed error: $e');
+      return false;
+    }
+  }
+
   /// Supprime définitivement un fichier sur Google Drive (si autorisé)
   static Future<bool> deleteFileFromGoogleDrive(String fileId) async {
     try {

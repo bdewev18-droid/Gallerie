@@ -1,6 +1,6 @@
 {
-  "version": "1.0.42",
-  "buildNumber": 43,
+  "version": "1.0.43",
+  "buildNumber": 44,
   "apkUrl": "https://github.com/bdewev18-droid/Gallerie/releases/latest/download/app-release.apk",
-  "releaseNotes": "v1.0.42 : Suppression en lot des photos rejetées par journée dans l'album en cours ; vrai carrousel + couverture des merveilles ; raccourcis clavier en mode diapo (←/→, X, S, Q) ; rubrique Photos par personne ; flux Nouveautés depuis décembre 2026 avec masquage synchronisé."
+  "releaseNotes": "v1.0.43 : Éditeur photo avancé non destructif Web & Mobile (recadrage interactif avec grilles 3×3/6×6/diagonales, formats 1:1/4:3/3:2/16:9/4:5/9:16, rotation ±90°, miroir, redressement horizon, exposition, contraste, hautes lumières, ombres, température, teinte, vibrance, saturation, préréglages et Avant/Après) ; synchronisation complète de la corbeille Google Drive (mise en corbeille, restauration et purge définitive à J+30 ou manuelle)."
 }

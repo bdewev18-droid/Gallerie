@@ -10,6 +10,7 @@ import 'services/album_order_service.dart';
 import 'services/app_update_service.dart';
 import 'services/cloud_sync_service.dart';
 import 'services/notification_service.dart';
+import 'services/photo_edit_service.dart';
 import 'services/share_service.dart';
 import 'services/upload_queue_service.dart';
 import 'services/xmp_sidecar_service.dart';
@@ -17,6 +18,7 @@ import 'widgets/album_hero_banner.dart';
 import 'widgets/compare_photos_screen.dart';
 import 'widgets/france_map.dart';
 import 'widgets/notifications_sheet.dart';
+import 'widgets/photo_editor_screen.dart';
 import 'widgets/photos_by_person_tab.dart';
 import 'widgets/recent_albums_feed.dart';
 import 'widgets/share_dialog.dart';
@@ -26,8 +28,8 @@ import 'widgets/viewer_management_screen.dart';
 import 'widgets/world_map_tab.dart';
 import 'widgets/world_wonders.dart';
 
-const int appBuildNumber = 43;
-const String appVersionLabel = "1.0.42";
+const int appBuildNumber = 44;
+const String appVersionLabel = "1.0.43";
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -343,6 +345,7 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _showPreHomeSettings = false;
   bool _dismissedNotifBanner = false;
   final Map<int, PhotoRatingRecord> _ratingsByPhotoId = {};
+  Map<int, PhotoEditSettings> _editsByPhotoId = {};
   final Map<int, DateTime> _trashedAtByPhotoId = {};
   final Set<int> _purgedPhotoIds = {};
   final List<PhotoItem> _trashedPhotos = [];
@@ -432,6 +435,51 @@ class _HomeScreenState extends State<HomeScreen> {
     return kWorldWonders
         .where((w) => _wonderStates[w.id]?.assignedPhotoIds.contains(photoId) ?? false)
         .toList(growable: false);
+  }
+
+  Future<void> _openPhotoEditor(BuildContext ctx, PhotoItem photo) async {
+    if (photo.isVideo) return;
+    final url = photo.largePreviewUrl ?? photo.thumbnailUrl;
+    if (url == null || url.isEmpty) return;
+    final initial = _editsByPhotoId[photo.id] ?? PhotoEditSettings.identity;
+    final result = await Navigator.of(ctx).push<PhotoEditSettings>(
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (_) => PhotoEditorScreen(
+          imageUrl: url,
+          filename: photo.filename,
+          imageWidth: photo.width,
+          imageHeight: photo.height,
+          initialSettings: initial,
+        ),
+      ),
+    );
+    if (result == null) return;
+    final nextMap = Map<int, PhotoEditSettings>.from(_editsByPhotoId);
+    if (result.isIdentity) {
+      nextMap.remove(photo.id);
+    } else {
+      nextMap[photo.id] = result;
+    }
+    if (mounted) {
+      setState(() => _editsByPhotoId = nextMap);
+    } else {
+      _editsByPhotoId = nextMap;
+    }
+    await PhotoEditService.save(photo.id, result);
+    if (ctx.mounted) {
+      ScaffoldMessenger.maybeOf(ctx)?.showSnackBar(
+        SnackBar(
+          backgroundColor: const Color(0xFF0F172A),
+          content: Text(
+            result.isIdentity
+                ? 'Retouches réinitialisées pour ${photo.filename}'
+                : 'Retouches enregistrées pour ${photo.filename}',
+            style: const TextStyle(color: Colors.white),
+          ),
+        ),
+      );
+    }
   }
 
   Future<void> _promptAssignPhotoToWonder(BuildContext ctx, PhotoItem photo) async {
@@ -1151,13 +1199,15 @@ class _HomeScreenState extends State<HomeScreen> {
         _shareState = ShareService.parseFromCustomAlbums(delta.customAlbums);
         _albumOrderById = AlbumOrderService.parseFromCustomAlbums(delta.customAlbums);
         _adminNotifications = NotificationService.parseFromCustomAlbums(delta.customAlbums);
+        _editsByPhotoId = PhotoEditService.parseFromCustomAlbums(delta.customAlbums);
       }
 
       // 1. Appliquer les nouveaux dossiers & albums (ainsi que déplacements, suppressions, pays, couvertures, notes, corbeille et voyage actif)
       for (final ca in delta.customAlbums) {
         if (ShareService.isShareMetaRecord(ca) ||
             AlbumOrderService.isOrderMetaRecord(ca) ||
-            NotificationService.isNotifMetaRecord(ca)) {
+            NotificationService.isNotifMetaRecord(ca) ||
+            PhotoEditService.isEditMetaRecord(ca)) {
           continue;
         }
         if (ca.parentId == _kPurgeMetaParentId || ca.id.startsWith('__purged__')) {
@@ -1724,6 +1774,7 @@ class _HomeScreenState extends State<HomeScreen> {
           onUploadToAlbum: null,
           onShareAlbum: null,
           onSharePhoto: null,
+          getEditForPhoto: (id) => _editsByPhotoId[id],
         ),
       ),
     );
@@ -1747,6 +1798,8 @@ class _HomeScreenState extends State<HomeScreen> {
           onSharePhoto: viewerMode ? null : _openShareDialogForPhoto,
           getAssignedWondersForPhoto: viewerMode ? null : _getAssignedWondersForPhoto,
           onAssignWonder: viewerMode ? null : _promptAssignPhotoToWonder,
+          getEditForPhoto: (id) => _editsByPhotoId[id],
+          onEditPhoto: viewerMode ? null : _openPhotoEditor,
         ),
       ),
     );
@@ -2201,6 +2254,8 @@ class _HomeScreenState extends State<HomeScreen> {
                   onSharePhoto: _openShareDialogForPhoto,
                   getAssignedWondersForPhoto: _getAssignedWondersForPhoto,
                   onAssignWonder: _promptAssignPhotoToWonder,
+                  getEditForPhoto: (id) => _editsByPhotoId[id],
+                  onEditPhoto: _openPhotoEditor,
                 ),
               ),
             );
@@ -4299,6 +4354,8 @@ class _HomeScreenState extends State<HomeScreen> {
               getAssignedWondersForPhoto: _getAssignedWondersForPhoto,
               onAssignWonder: _promptAssignPhotoToWonder,
               onBulkAssignWonder: _promptBulkAssignPhotosToWonder,
+              getEditForPhoto: (id) => _editsByPhotoId[id],
+              onEditPhoto: _openPhotoEditor,
             ),
           ),
         );
@@ -4342,6 +4399,8 @@ class _HomeScreenState extends State<HomeScreen> {
               getAssignedWondersForPhoto: _getAssignedWondersForPhoto,
               onAssignWonder: _promptAssignPhotoToWonder,
               onBulkAssignWonder: _promptBulkAssignPhotosToWonder,
+              getEditForPhoto: (id) => _editsByPhotoId[id],
+              onEditPhoto: _openPhotoEditor,
             ),
           ),
         );
@@ -4390,6 +4449,8 @@ class _HomeScreenState extends State<HomeScreen> {
               getAssignedWondersForPhoto: _getAssignedWondersForPhoto,
               onAssignWonder: _promptAssignPhotoToWonder,
               onBulkAssignWonder: _promptBulkAssignPhotosToWonder,
+              getEditForPhoto: (id) => _editsByPhotoId[id],
+              onEditPhoto: _openPhotoEditor,
             ),
           ),
         );
@@ -4467,6 +4528,8 @@ class _HomeScreenState extends State<HomeScreen> {
       getAssignedWondersForPhoto: _getAssignedWondersForPhoto,
       onAssignWonder: _promptAssignPhotoToWonder,
       onBulkAssignWonder: _promptBulkAssignPhotosToWonder,
+      getEditForPhoto: (id) => _editsByPhotoId[id],
+      onEditPhoto: _openPhotoEditor,
     );
   }
 
@@ -4993,6 +5056,8 @@ class _HomeScreenState extends State<HomeScreen> {
           getAssignedWondersForPhoto: _getAssignedWondersForPhoto,
           onAssignWonder: _promptAssignPhotoToWonder,
           onBulkAssignWonder: _promptBulkAssignPhotosToWonder,
+          getEditForPhoto: (id) => _editsByPhotoId[id],
+          onEditPhoto: _openPhotoEditor,
         ),
       ),
     );
@@ -5647,6 +5712,8 @@ class _HomeScreenState extends State<HomeScreen> {
                 getAssignedWondersForPhoto: _getAssignedWondersForPhoto,
                 onAssignWonder: _promptAssignPhotoToWonder,
                 onBulkAssignWonder: _promptBulkAssignPhotosToWonder,
+                getEditForPhoto: (id) => _editsByPhotoId[id],
+                onEditPhoto: _openPhotoEditor,
               ),
             ),
           ),
@@ -5747,6 +5814,8 @@ class _HomeScreenState extends State<HomeScreen> {
         getAssignedWondersForPhoto: _getAssignedWondersForPhoto,
         onAssignWonder: _promptAssignPhotoToWonder,
         onBulkAssignWonder: _promptBulkAssignPhotosToWonder,
+        getEditForPhoto: (id) => _editsByPhotoId[id],
+        onEditPhoto: _openPhotoEditor,
       ),
       onOpenPhoto: (photo, allPersonPhotos) {
         final idx = allPersonPhotos.indexWhere((p) => p.id == photo.id);
@@ -5767,6 +5836,8 @@ class _HomeScreenState extends State<HomeScreen> {
               onSharePhoto: _openShareDialogForPhoto,
               getAssignedWondersForPhoto: _getAssignedWondersForPhoto,
               onAssignWonder: _promptAssignPhotoToWonder,
+              getEditForPhoto: (id) => _editsByPhotoId[id],
+              onEditPhoto: _openPhotoEditor,
             ),
           ),
         );
@@ -6300,6 +6371,7 @@ class _HomeScreenState extends State<HomeScreen> {
       _recalculateAlbumCounts();
     });
     bool allOk = true;
+    int driveTrashedCount = 0;
     for (final photo in photos) {
       final existing = _overridesByPhotoId[photo.id];
       final rec = PhotoOverrideRecord(
@@ -6316,15 +6388,20 @@ class _HomeScreenState extends State<HomeScreen> {
         parentId: _kTrashMetaParentId,
         isFolder: false,
       );
+      if (photo.driveId != null && photo.driveId!.isNotEmpty) {
+        final driveOk = await CloudSyncService.setGoogleDriveFileTrashed(photo.driveId!, trashed: true);
+        if (driveOk) driveTrashedCount++;
+      }
       if (!ok) allOk = false;
     }
     if (!mounted) return;
+    final driveNote = driveTrashedCount > 0 ? ' + $driveTrashedCount original(aux) en corbeille Drive' : '';
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         backgroundColor: const Color(0xFF1E293B),
         content: Text(
           allOk
-              ? '✔ ${photos.length} média(s) mis à la corbeille (conservés 30 jours).'
+              ? '✔ ${photos.length} média(s) mis à la corbeille$driveNote (purgés à J+30 ou manuellement).'
               : '⚠ ${photos.length} média(s) mis à la corbeille localement.',
           style: const TextStyle(color: Colors.white, fontSize: 12),
         ),
@@ -6359,13 +6436,17 @@ class _HomeScreenState extends State<HomeScreen> {
       parentId: _kTrashMetaParentId,
       isFolder: false,
     );
+    bool driveTrashed = false;
+    if (photo.driveId != null && photo.driveId!.isNotEmpty) {
+      driveTrashed = await CloudSyncService.setGoogleDriveFileTrashed(photo.driveId!, trashed: true);
+    }
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         backgroundColor: const Color(0xFF1E293B),
         content: Text(
           ok
-              ? '✔ "${photo.filename}" mise à la corbeille (30 jours).'
+              ? '✔ "${photo.filename}" mise à la corbeille${driveTrashed ? ' (app + Drive)' : ''} — purgée à J+30 ou manuellement.'
               : '⚠ Mise à la corbeille localement.',
           style: const TextStyle(color: Colors.white, fontSize: 12),
         ),
@@ -6403,6 +6484,9 @@ class _HomeScreenState extends State<HomeScreen> {
       isFolder: false,
       isDeleted: true,
     );
+    if (photo.driveId != null && photo.driveId!.isNotEmpty) {
+      await CloudSyncService.setGoogleDriveFileTrashed(photo.driveId!, trashed: false);
+    }
   }
 
   Future<void> _permanentlyPurgePhotos(List<PhotoItem> photos) async {
@@ -6555,6 +6639,8 @@ class PhotoGridScreen extends StatefulWidget {
   final List<WorldWonder> Function(int photoId)? getAssignedWondersForPhoto;
   final Future<void> Function(BuildContext context, PhotoItem photo)? onAssignWonder;
   final Future<bool> Function(BuildContext context, List<PhotoItem> photos)? onBulkAssignWonder;
+  final PhotoEditSettings? Function(int photoId)? getEditForPhoto;
+  final Future<void> Function(BuildContext context, PhotoItem photo)? onEditPhoto;
 
   const PhotoGridScreen({
     super.key,
@@ -6583,6 +6669,8 @@ class PhotoGridScreen extends StatefulWidget {
     this.getAssignedWondersForPhoto,
     this.onAssignWonder,
     this.onBulkAssignWonder,
+    this.getEditForPhoto,
+    this.onEditPhoto,
   });
 
   @override
@@ -6870,6 +6958,8 @@ class _PhotoGridScreenState extends State<PhotoGridScreen> {
               getAssignedWondersForPhoto: widget.getAssignedWondersForPhoto,
               onAssignWonder: widget.onAssignWonder,
               onBulkAssignWonder: widget.onBulkAssignWonder,
+              getEditForPhoto: widget.getEditForPhoto,
+              onEditPhoto: widget.onEditPhoto,
             ),
           ),
         ],
@@ -6900,6 +6990,8 @@ class PhotoGridBody extends StatefulWidget {
   final List<WorldWonder> Function(int photoId)? getAssignedWondersForPhoto;
   final Future<void> Function(BuildContext context, PhotoItem photo)? onAssignWonder;
   final Future<bool> Function(BuildContext context, List<PhotoItem> photos)? onBulkAssignWonder;
+  final PhotoEditSettings? Function(int photoId)? getEditForPhoto;
+  final Future<void> Function(BuildContext context, PhotoItem photo)? onEditPhoto;
 
   const PhotoGridBody({
     super.key,
@@ -6924,6 +7016,8 @@ class PhotoGridBody extends StatefulWidget {
     this.getAssignedWondersForPhoto,
     this.onAssignWonder,
     this.onBulkAssignWonder,
+    this.getEditForPhoto,
+    this.onEditPhoto,
   });
 
   @override
@@ -7773,6 +7867,7 @@ class _PhotoGridBodyState extends State<PhotoGridBody> {
                             final tile = _PhotoGridTile(
                               key: ValueKey(photo.id),
                               photo: photo,
+                              editSettings: widget.getEditForPhoto?.call(photo.id),
                               likeCount: photoLikes.length,
                               isLikedByMe: isLikedByMe,
                               rating: ratingRec.rating,
@@ -7983,6 +8078,8 @@ class _PhotoGridBodyState extends State<PhotoGridBody> {
           onSharePhoto: widget.onSharePhoto,
           getAssignedWondersForPhoto: widget.getAssignedWondersForPhoto,
           onAssignWonder: widget.onAssignWonder,
+          getEditForPhoto: widget.getEditForPhoto,
+          onEditPhoto: widget.onEditPhoto,
         ),
       ),
     );
@@ -8916,6 +9013,7 @@ class _PhotoGridBodyState extends State<PhotoGridBody> {
 
 class _PhotoGridTile extends StatefulWidget {
   final PhotoItem photo;
+  final PhotoEditSettings? editSettings;
   final int likeCount;
   final bool isLikedByMe;
   final int rating;
@@ -8929,6 +9027,7 @@ class _PhotoGridTile extends StatefulWidget {
   const _PhotoGridTile({
     super.key,
     required this.photo,
+    this.editSettings,
     this.likeCount = 0,
     this.isLikedByMe = false,
     this.rating = 0,
@@ -9014,7 +9113,14 @@ class _PhotoGridTileState extends State<_PhotoGridTile> {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              if (thumbUrl != null)
+              if (thumbUrl != null && widget.editSettings != null && !widget.editSettings!.isIdentity)
+                EditedPhotoImage(
+                  imageUrl: thumbUrl,
+                  settings: widget.editSettings,
+                  naturalAspectRatio: (photo.width > 0 && photo.height > 0) ? photo.width / photo.height : null,
+                  fit: BoxFit.cover,
+                )
+              else if (thumbUrl != null)
                 Image.network(
                   thumbUrl,
                   key: ValueKey(thumbUrl),
@@ -9199,6 +9305,8 @@ class PhotoSearchScreen extends StatefulWidget {
   final List<WorldWonder> Function(int photoId)? getAssignedWondersForPhoto;
   final Future<void> Function(BuildContext context, PhotoItem photo)? onAssignWonder;
   final Future<bool> Function(BuildContext context, List<PhotoItem> photos)? onBulkAssignWonder;
+  final PhotoEditSettings? Function(int photoId)? getEditForPhoto;
+  final Future<void> Function(BuildContext context, PhotoItem photo)? onEditPhoto;
 
   const PhotoSearchScreen({
     super.key,
@@ -9215,6 +9323,8 @@ class PhotoSearchScreen extends StatefulWidget {
     this.getAssignedWondersForPhoto,
     this.onAssignWonder,
     this.onBulkAssignWonder,
+    this.getEditForPhoto,
+    this.onEditPhoto,
   });
 
   @override
@@ -9291,6 +9401,8 @@ class _PhotoSearchScreenState extends State<PhotoSearchScreen> {
                   getAssignedWondersForPhoto: widget.getAssignedWondersForPhoto,
                   onAssignWonder: widget.onAssignWonder,
                   onBulkAssignWonder: widget.onBulkAssignWonder,
+                  getEditForPhoto: widget.getEditForPhoto,
+                  onEditPhoto: widget.onEditPhoto,
                 ),
         ),
       ],
@@ -9310,6 +9422,8 @@ class _FullScreenPhotoViewer extends StatefulWidget {
   final void Function(PhotoItem photo)? onSharePhoto;
   final List<WorldWonder> Function(int photoId)? getAssignedWondersForPhoto;
   final Future<void> Function(BuildContext context, PhotoItem photo)? onAssignWonder;
+  final PhotoEditSettings? Function(int photoId)? getEditForPhoto;
+  final Future<void> Function(BuildContext context, PhotoItem photo)? onEditPhoto;
 
   const _FullScreenPhotoViewer({
     required this.photos,
@@ -9324,6 +9438,8 @@ class _FullScreenPhotoViewer extends StatefulWidget {
     this.onSharePhoto,
     this.getAssignedWondersForPhoto,
     this.onAssignWonder,
+    this.getEditForPhoto,
+    this.onEditPhoto,
   });
 
   @override
@@ -9670,9 +9786,13 @@ class _FullScreenPhotoViewerState extends State<_FullScreenPhotoViewer> {
               itemBuilder: (_, idx) {
                 final p = widget.photos[idx];
                 final url = p.largePreviewUrl ?? p.thumbnailUrl ?? '';
+                final editSettings = widget.getEditForPhoto?.call(p.id);
+                final aspect = (p.width > 0 && p.height > 0) ? p.width / p.height : null;
                 return _ZoomablePhotoPage(
                   key: ValueKey('${p.id}_$_zoomResetVersion'),
                   imageUrl: url,
+                  editSettings: editSettings,
+                  naturalAspectRatio: aspect,
                   initialMatrix: _sharedZoomMatrix,
                   onMatrixChanged: (matrix) {
                     if (idx != _currentIndex) return;
@@ -9773,6 +9893,24 @@ class _FullScreenPhotoViewerState extends State<_FullScreenPhotoViewer> {
                                 ],
                               ),
                             ),
+                          ),
+                        if (widget.onEditPhoto != null && !currentPhoto.isVideo)
+                          Builder(
+                            builder: (_) {
+                              final hasEdit = !(widget.getEditForPhoto?.call(currentPhoto.id)?.isIdentity ?? true);
+                              return IconButton(
+                                tooltip: hasEdit ? 'Modifier les retouches / recadrage' : 'Retoucher / Recadrer',
+                                icon: Icon(
+                                  Icons.tune_rounded,
+                                  color: hasEdit ? const Color(0xFFF97316) : Colors.white,
+                                  size: 21,
+                                ),
+                                onPressed: () async {
+                                  await widget.onEditPhoto!(context, currentPhoto);
+                                  if (mounted) setState(() {});
+                                },
+                              );
+                            },
                           ),
                         if (widget.onAssignWonder != null && !currentPhoto.isVideo)
                           Builder(
@@ -10129,12 +10267,16 @@ class _FullScreenPhotoViewerState extends State<_FullScreenPhotoViewer> {
 
 class _ZoomablePhotoPage extends StatefulWidget {
   final String imageUrl;
+  final PhotoEditSettings? editSettings;
+  final double? naturalAspectRatio;
   final Matrix4 initialMatrix;
   final ValueChanged<Matrix4> onMatrixChanged;
 
   const _ZoomablePhotoPage({
     super.key,
     required this.imageUrl,
+    this.editSettings,
+    this.naturalAspectRatio,
     required this.initialMatrix,
     required this.onMatrixChanged,
   });
@@ -10194,8 +10336,10 @@ class _ZoomablePhotoPageState extends State<_ZoomablePhotoPage> {
         minScale: 1.0,
         maxScale: 5.0,
         child: Center(
-          child: Image.network(
-            widget.imageUrl,
+          child: EditedPhotoImage(
+            imageUrl: widget.imageUrl,
+            settings: widget.editSettings,
+            naturalAspectRatio: widget.naturalAspectRatio,
             fit: BoxFit.contain,
             loadingBuilder: (ctx, child, progress) {
               if (progress == null) return child;
@@ -11805,7 +11949,7 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
                                                     ),
                                                   ),
                                                   content: Text(
-                                                    'Journée : $dayTitle\n\nElles seront retirées de l\'album de voyage et placées en corbeille (les originaux restent conservés sur Google Drive).',
+                                                    'Journée : $dayTitle\n\nLes photos et leurs originaux Google Drive seront envoyés à la corbeille, puis supprimés définitivement à J+30 ou dès que vous videz la corbeille.',
                                                     style: const TextStyle(fontSize: 13, color: Color(0xFF475569)),
                                                   ),
                                                   actions: [
@@ -11957,7 +12101,7 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
                                     style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Color(0xFF1E293B)),
                                   ),
                                   content: const Text(
-                                    'Elles seront retirées de l\'album de voyage (les originaux restent conservés sur Google Drive).',
+                                    'Les photos et leurs originaux Google Drive seront envoyés à la corbeille, puis supprimés définitivement à J+30 ou dès que vous videz la corbeille.',
                                     style: TextStyle(fontSize: 13, color: Color(0xFF475569)),
                                   ),
                                   actions: [
