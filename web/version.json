@@ -1,6 +1,6 @@
 {
-  "version": "1.0.37",
-  "buildNumber": 38,
+  "version": "1.0.38",
+  "buildNumber": 39,
   "apkUrl": "https://github.com/bdewev18-droid/Gallerie/releases/latest/download/app-release.apk",
-  "releaseNotes": "v1.0.37 : Assignation d'une photo à une Merveille du Monde (carrousel) + bouton Dissocier l'album + matching mot entier, Carte France dédiée par 13 Régions puis 96 Départements (dossiers français photos & vidéos), date de prise de vue en diapo, extraction EXIF/nom de fichier pour tri chronologique réel, réorganisation manuelle et archivage/clôture de l'album en cours."
+  "releaseNotes": "v1.0.38 : Ajout de la rubrique dédiée '🌿 Nature (7)' avec les 7 Nouvelles Merveilles de la Nature (Amazonie, Baie d'Ha Long, Chutes d'Iguazú, Île de Jeju, Île de Komodo, Rivière souterraine de Puerto Princesa, Montagne de la Table), fiches détaillées sur la carte et assignation directe depuis le menu d'un album."
 }

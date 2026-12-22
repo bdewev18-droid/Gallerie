@@ -111,4 +111,63 @@ void main() {
       expect(wonderMatchesAlbumName(tajMahal, 'Taj Mahal Agra'), isTrue);
     });
   });
+
+  group('New7Wonders of Nature', () {
+    test('contains all 7 natural wonders with descriptions and images', () {
+      final nature = kWorldWonders.where((w) => w.category == WonderCategory.nature).toList();
+      expect(nature.length, 7);
+      expect(
+        nature.map((w) => w.id),
+        containsAll([
+          'amazon_rainforest',
+          'halong_bay',
+          'iguazu_falls',
+          'jeju_island',
+          'komodo_island',
+          'puerto_princesa',
+          'table_mountain',
+        ]),
+      );
+      for (final w in nature) {
+        expect(w.description.length, greaterThan(60));
+        expect(w.imageUrl, startsWith('https://commons.wikimedia.org/'));
+      }
+    });
+
+    testWidgets('showAssignWonderToAlbumDialog lists nature wonders and returns picked id', (tester) async {
+      String? picked;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => ElevatedButton(
+                onPressed: () async {
+                  picked = await showAssignWonderToAlbumDialog(
+                    context,
+                    albumId: 'alb_iguazu',
+                    albumName: 'Voyage Brésil & Argentine',
+                    wonderStates: const {
+                      'iguazu_falls': WonderUserState(manualVisited: true, assignedAlbumId: 'alb_iguazu'),
+                    },
+                  );
+                },
+                child: const Text('Assign'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Assign'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('7 NOUVELLES MERVEILLES DE LA NATURE'), findsOneWidget);
+      expect(find.text('Chutes d\'Iguazú'), findsOneWidget);
+      expect(find.text('Associé'), findsOneWidget);
+
+      await tester.tap(find.text('Baie d\'Ha Long'));
+      await tester.pumpAndSettle();
+      expect(picked, 'halong_bay');
+    });
+  });
 }

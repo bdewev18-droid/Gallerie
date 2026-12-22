@@ -1096,6 +1096,7 @@ class _WorldMapTabState extends State<WorldMapTab> {
     final visitedWondersCount = allWonders.where((e) => e.isVisited).length;
     final filteredWonders = switch (_wonderFilter) {
       'modern' => allWonders.where((e) => e.wonder.category == WonderCategory.modern).toList(),
+      'nature' => allWonders.where((e) => e.wonder.category == WonderCategory.nature).toList(),
       'ancient' => allWonders.where((e) => e.wonder.category == WonderCategory.ancient).toList(),
       'visited' => allWonders.where((e) => e.isVisited).toList(),
       _ => allWonders,
@@ -1219,8 +1220,9 @@ class _WorldMapTabState extends State<WorldMapTab> {
                   children: [
                     ('none', '🌍 Carte Pays'),
                     ('france', '🇫🇷 France (Régions / Dépts)'),
-                    ('all', '🏛️ Merveilles (14)'),
+                    ('all', '🏛️ Merveilles (${allWonders.length})'),
                     ('modern', '✨ Nouvelles (7)'),
+                    ('nature', '🌿 Nature (7)'),
                     ('ancient', '🏺 Antiques (7)'),
                     ('visited', '✅ Visitées ($visitedWondersCount)'),
                   ].map((item) {
@@ -1229,7 +1231,9 @@ class _WorldMapTabState extends State<WorldMapTab> {
                     final selected = _wonderFilter == key;
                     final chipColor = key == 'france'
                         ? const Color(0xFF0284C7)
-                        : (key == 'none' ? const Color(0xFFF97316) : const Color(0xFFD97706));
+                        : key == 'nature'
+                            ? const Color(0xFF059669)
+                            : (key == 'none' ? const Color(0xFFF97316) : const Color(0xFFD97706));
                     return Padding(
                       padding: const EdgeInsets.only(right: 6),
                       child: ChoiceChip(
@@ -1472,7 +1476,11 @@ class _WorldMapTabState extends State<WorldMapTab> {
                         Text(
                           eval.isVisited
                               ? 'Visitée (${eval.validationSource})${eval.photos.isNotEmpty ? ' · ${eval.photos.length} photos' : ''}'
-                              : (w.category == WonderCategory.modern ? 'Merveille Moderne' : 'Merveille Antique'),
+                              : switch (w.category) {
+                                  WonderCategory.modern => 'Merveille Moderne',
+                                  WonderCategory.nature => '🌿 Merveille de la Nature',
+                                  WonderCategory.ancient => 'Merveille Antique',
+                                },
                           style: TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.w600,
@@ -2195,7 +2203,11 @@ class _WorldMapTabState extends State<WorldMapTab> {
                                 Text(
                                   eval.isVisited
                                       ? '✅ ${eval.validationSource}'
-                                      : (w.category == WonderCategory.modern ? '✨ Moderne' : '🏺 Antique'),
+                                      : switch (w.category) {
+                                          WonderCategory.modern => '✨ Moderne',
+                                          WonderCategory.nature => '🌿 Nature',
+                                          WonderCategory.ancient => '🏺 Antique',
+                                        },
                                   style: TextStyle(
                                     fontSize: 10,
                                     color: eval.isVisited ? const Color(0xFF059669) : const Color(0xFFD97706),
@@ -3260,7 +3272,11 @@ List<Marker> _buildWonderMapMarkers(
                 shape: BoxShape.circle,
                 color: const Color(0xFFF8FAFC),
                 border: Border.all(
-                  color: eval.isVisited ? const Color(0xFF10B981) : const Color(0xFFD97706),
+                  color: eval.isVisited
+                      ? const Color(0xFF10B981)
+                      : (w.category == WonderCategory.nature
+                          ? const Color(0xFF059669)
+                          : const Color(0xFFD97706)),
                   width: 3,
                 ),
                 boxShadow: [

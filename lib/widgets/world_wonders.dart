@@ -4,7 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-enum WonderCategory { modern, ancient }
+enum WonderCategory { modern, ancient, nature }
 
 class WorldWonder {
   final String id;
@@ -379,6 +379,127 @@ const List<WorldWonder> kWorldWonders = [
     imageUrl: 'https://commons.wikimedia.org/wiki/Special:FilePath/Pharos_of_Alexandria_by_Ferdinand_Knab_(1886)_cropped.png?width=800',
     keywords: ['alexandrie', 'alexandria', 'phare', 'pharos', 'qaitbay'],
   ),
+
+  // --- 7 NOUVELLES MERVEILLES DE LA NATURE (2011) ---
+  WorldWonder(
+    id: 'amazon_rainforest',
+    name: 'L\'Amazonie',
+    category: WonderCategory.nature,
+    countryIso: 'BRA',
+    countryName: 'Brésil & Amérique du Sud',
+    flag: '🇧🇷',
+    locationName: 'Bassin amazonien (9 pays), Amérique du Sud',
+    lat: -3.4653,
+    lon: -62.2159,
+    era: 'Élue en 2011 (New7Wonders)',
+    status: 'Forêt tropicale & fleuve Amazone',
+    description:
+        'Plus vaste forêt tropicale humide de la planète (environ 5,5 millions de km²) traversée par l\'Amazone, le fleuve au plus grand débit du monde. Réservoir exceptionnel de biodiversité, elle abrite environ 10 % des espèces connues sur Terre et joue un rôle majeur dans la régulation climatique mondiale.',
+    imageUrl: 'https://commons.wikimedia.org/wiki/Special:FilePath/Amazon17_%285641020319%29.jpg?width=800',
+    keywords: ['amazonie', 'amazon', 'amazone', 'manaus'],
+  ),
+  WorldWonder(
+    id: 'halong_bay',
+    name: 'Baie d\'Ha Long',
+    category: WonderCategory.nature,
+    countryIso: 'VNM',
+    countryName: 'Viêt Nam',
+    flag: '🇻🇳',
+    locationName: 'Province de Quảng Ninh, Viêt Nam',
+    lat: 20.9101,
+    lon: 107.1839,
+    era: 'Élue en 2011 (New7Wonders)',
+    status: 'Patrimoine mondial UNESCO',
+    description:
+        'Baie spectaculaire du golfe du Tonkin parsemée de près de 1 600 îles et îlots karstiques calcaires surgissant d\'eaux émeraude. Sculptée par des millions d\'années d\'érosion, elle offre des grottes monumentales, des lagons cachés et des villages flottants emblématiques du Viêt Nam.',
+    imageUrl: 'https://commons.wikimedia.org/wiki/Special:FilePath/Halong_ensemble_%28colour_corrected%29.jpg?width=800',
+    keywords: ['ha long', 'halong', 'along', 'vietnam', 'viêt nam'],
+  ),
+  WorldWonder(
+    id: 'iguazu_falls',
+    name: 'Chutes d\'Iguazú',
+    category: WonderCategory.nature,
+    countryIso: 'ARG',
+    countryName: 'Argentine / Brésil',
+    flag: '🇦🇷',
+    locationName: 'Misiones (Argentine) & Paraná (Brésil)',
+    lat: -25.6953,
+    lon: -54.4367,
+    era: 'Élue en 2011 (New7Wonders)',
+    status: 'Patrimoine mondial UNESCO',
+    description:
+        'Ensemble grandiose de 275 cascades s\'étendant sur près de 2,7 km au cœur de la forêt subtropicale, à la frontière entre l\'Argentine et le Brésil. Dominées par l\'impressionnante Garganta del Diablo (Gorge du Diable) haute de plus de 80 mètres, elles forment le plus vaste système de chutes d\'eau au monde.',
+    imageUrl: 'https://commons.wikimedia.org/wiki/Special:FilePath/Iguacu-004.jpg?width=800',
+    keywords: ['iguazu', 'iguazú', 'iguaçu', 'iguacu', 'foz do iguaçu'],
+  ),
+  WorldWonder(
+    id: 'jeju_island',
+    name: 'Île de Jeju',
+    category: WonderCategory.nature,
+    countryIso: 'KOR',
+    countryName: 'Corée du Sud',
+    flag: '🇰🇷',
+    locationName: 'Province de Jeju, Corée du Sud',
+    lat: 33.4996,
+    lon: 126.5312,
+    era: 'Élue en 2011 (New7Wonders)',
+    status: 'Patrimoine mondial UNESCO',
+    description:
+        'Île volcanique subtropicale dominée par le mont Hallasan (1 947 m), point culminant de la Corée du Sud. Célèbre pour ses tunnels de lave géants, son cratère côtier de Seongsan Ilchulbong, ses chutes d\'eau plongeant dans l\'océan et ses statues de basalte (Dol Hareubang).',
+    imageUrl: 'https://commons.wikimedia.org/wiki/Special:FilePath/Jeju_Island.jpg?width=800',
+    keywords: ['jeju', 'jeju-do', 'hallasan'],
+  ),
+  WorldWonder(
+    id: 'komodo_island',
+    name: 'Île de Komodo',
+    category: WonderCategory.nature,
+    countryIso: 'IDN',
+    countryName: 'Indonésie',
+    flag: '🇮🇩',
+    locationName: 'Parc national de Komodo, Indonésie',
+    lat: -8.5500,
+    lon: 119.4833,
+    era: 'Élue en 2011 (New7Wonders)',
+    status: 'Patrimoine mondial UNESCO',
+    description:
+        'Île volcanique aride de l\'archipel des Petites îles de la Sonde, célèbre pour être l\'habitat naturel du dragon de Komodo, le plus grand lézard vivant sur Terre. Entourée de récifs coralliens d\'une richesse exceptionnelle et de plages de sable rose, elle forme un sanctuaire terrestre et marin unique.',
+    imageUrl: 'https://commons.wikimedia.org/wiki/Special:FilePath/Komodo_dragon_walking.JPG?width=800',
+    keywords: ['komodo', 'flores'],
+  ),
+  WorldWonder(
+    id: 'puerto_princesa',
+    name: 'Rivière souterraine de Puerto Princesa',
+    category: WonderCategory.nature,
+    countryIso: 'PHL',
+    countryName: 'Philippines',
+    flag: '🇵🇭',
+    locationName: 'Île de Palawan, Philippines',
+    lat: 10.1926,
+    lon: 118.9266,
+    era: 'Élue en 2011 (New7Wonders)',
+    status: 'Patrimoine mondial UNESCO',
+    description:
+        'Rivière navigable longue de 8,2 km serpentant sous une spectaculaire chaîne karstique de calcaire avant de se jeter directement dans la mer de Chine méridionale. Ses grottes cathédrales abritent d\'immenses stalactites et stalagmites ainsi qu\'un écosystème souterrain préservé.',
+    imageUrl: 'https://commons.wikimedia.org/wiki/Special:FilePath/Sabang_daylighthole.jpg?width=800',
+    keywords: ['puerto princesa', 'palawan', 'sabang'],
+  ),
+  WorldWonder(
+    id: 'table_mountain',
+    name: 'Montagne de la Table',
+    category: WonderCategory.nature,
+    countryIso: 'ZAF',
+    countryName: 'Afrique du Sud',
+    flag: '🇿🇦',
+    locationName: 'Le Cap, Afrique du Sud',
+    lat: -33.9628,
+    lon: 18.4098,
+    era: 'Élue en 2011 (New7Wonders)',
+    status: 'Parc national protégé',
+    description:
+        'Massif emblématique culminant à 1 085 m et surplombant la ville du Cap par un plateau sommital remarquablement plat long de 3 km, souvent drapé d\'une nappe nuageuse appelée la « nappe ». Il abrite une flore unique au monde (le fynbos du royaume floral du Cap) avec plus de 1 400 espèces végétales.',
+    imageUrl: 'https://commons.wikimedia.org/wiki/Special:FilePath/View_from_Signal_Hill.jpg?width=800',
+    keywords: ['montagne de la table', 'table mountain', 'le cap', 'cape town'],
+  ),
 ];
 
 class WondersStorage {
@@ -541,7 +662,16 @@ class _WonderDetailSheetState extends State<WonderDetailSheet> {
   Widget build(BuildContext context) {
     final eval = widget.evaluation;
     final w = eval.wonder;
-    final isModern = w.category == WonderCategory.modern;
+    final categoryColor = switch (w.category) {
+      WonderCategory.modern => const Color(0xFFF97316),
+      WonderCategory.nature => const Color(0xFF059669),
+      WonderCategory.ancient => const Color(0xFF0E7490),
+    };
+    final categoryLabel = switch (w.category) {
+      WonderCategory.modern => 'Merveille Moderne',
+      WonderCategory.nature => '🌿 Merveille de la Nature',
+      WonderCategory.ancient => 'Merveille Antique',
+    };
 
     return ListView(
       controller: widget.scrollController,
@@ -604,11 +734,11 @@ class _WonderDetailSheetState extends State<WonderDetailSheet> {
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                 decoration: BoxDecoration(
-                  color: isModern ? const Color(0xFFF97316) : const Color(0xFF0E7490),
+                  color: categoryColor,
                   borderRadius: BorderRadius.circular(20),
                 ),
                 child: Text(
-                  isModern ? 'Merveille Moderne' : 'Merveille Antique',
+                  categoryLabel,
                   style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w700),
                 ),
               ),
@@ -886,6 +1016,7 @@ Future<String?> showAssignWonderDialog(
                 )
                 .toList();
         final modern = filtered.where((w) => w.category == WonderCategory.modern).toList();
+        final nature = filtered.where((w) => w.category == WonderCategory.nature).toList();
         final ancient = filtered.where((w) => w.category == WonderCategory.ancient).toList();
 
         Widget buildWonderTile(WorldWonder w) {
@@ -997,6 +1128,210 @@ Future<String?> showAssignWonderDialog(
                             if (modern.isNotEmpty) ...[
                               const Padding(
                                 padding: EdgeInsets.fromLTRB(6, 4, 6, 4),
+                                child: Text(
+                                  '7 NOUVELLES MERVEILLES DU MONDE',
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: 0.6,
+                                    color: Color(0xFFF97316),
+                                  ),
+                                ),
+                              ),
+                              ...modern.map(buildWonderTile),
+                            ],
+                            if (nature.isNotEmpty) ...[
+                              const Padding(
+                                padding: EdgeInsets.fromLTRB(6, 12, 6, 4),
+                                child: Text(
+                                  '7 NOUVELLES MERVEILLES DE LA NATURE',
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: 0.6,
+                                    color: Color(0xFF059669),
+                                  ),
+                                ),
+                              ),
+                              ...nature.map(buildWonderTile),
+                            ],
+                            if (ancient.isNotEmpty) ...[
+                              const Padding(
+                                padding: EdgeInsets.fromLTRB(6, 12, 6, 4),
+                                child: Text(
+                                  '7 MERVEILLES DU MONDE ANTIQUE',
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: 0.6,
+                                    color: Color(0xFF0E7490),
+                                  ),
+                                ),
+                              ),
+                              ...ancient.map(buildWonderTile),
+                            ],
+                          ],
+                        ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Fermer'),
+            ),
+          ],
+        );
+      },
+    ),
+  );
+}
+
+Future<String?> showAssignWonderToAlbumDialog(
+  BuildContext context, {
+  required String albumId,
+  required String albumName,
+  required Map<String, WonderUserState> wonderStates,
+}) {
+  String query = '';
+  return showDialog<String>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setDialogState) {
+        final q = query.trim().toLowerCase();
+        final filtered = q.isEmpty
+            ? kWorldWonders
+            : kWorldWonders
+                .where(
+                  (w) =>
+                      w.name.toLowerCase().contains(q) ||
+                      w.countryName.toLowerCase().contains(q) ||
+                      w.locationName.toLowerCase().contains(q),
+                )
+                .toList();
+        final modern = filtered.where((w) => w.category == WonderCategory.modern).toList();
+        final nature = filtered.where((w) => w.category == WonderCategory.nature).toList();
+        final ancient = filtered.where((w) => w.category == WonderCategory.ancient).toList();
+
+        Widget buildWonderTile(WorldWonder w) {
+          final isAssigned = wonderStates[w.id]?.assignedAlbumId == albumId;
+          return ListTile(
+            dense: true,
+            contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            tileColor: isAssigned ? const Color(0xFFECFDF5) : null,
+            leading: Text(w.flag, style: const TextStyle(fontSize: 22)),
+            title: Text(
+              w.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 13.5,
+                fontWeight: isAssigned ? FontWeight.w700 : FontWeight.w600,
+                color: const Color(0xFF1E293B),
+              ),
+            ),
+            subtitle: Text(
+              w.locationName,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 11.5, color: Color(0xFF64748B)),
+            ),
+            trailing: isAssigned
+                ? Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF10B981).withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: const Color(0xFF10B981)),
+                    ),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.check_circle_rounded, size: 14, color: Color(0xFF059669)),
+                        SizedBox(width: 4),
+                        Text(
+                          'Associé',
+                          style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: Color(0xFF059669)),
+                        ),
+                      ],
+                    ),
+                  )
+                : const Icon(Icons.add_circle_outline_rounded, size: 20, color: Color(0xFFF97316)),
+            onTap: () => Navigator.of(ctx).pop(w.id),
+          );
+        }
+
+        return AlertDialog(
+          title: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Row(
+                children: [
+                  Icon(Icons.public_rounded, color: Color(0xFF059669), size: 20),
+                  SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Assigner cet album à une merveille',
+                      style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 3),
+              Text(
+                albumName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.normal, color: Color(0xFF64748B)),
+              ),
+            ],
+          ),
+          content: SizedBox(
+            width: 390,
+            height: 430,
+            child: Column(
+              children: [
+                TextField(
+                  decoration: InputDecoration(
+                    hintText: 'Rechercher une merveille...',
+                    prefixIcon: const Icon(Icons.search, size: 18),
+                    isDense: true,
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                  onChanged: (v) => setDialogState(() => query = v),
+                ),
+                const SizedBox(height: 10),
+                Expanded(
+                  child: filtered.isEmpty
+                      ? const Center(
+                          child: Text(
+                            'Aucune merveille trouvée',
+                            style: TextStyle(color: Color(0xFF64748B)),
+                          ),
+                        )
+                      : ListView(
+                          children: [
+                            if (nature.isNotEmpty) ...[
+                              const Padding(
+                                padding: EdgeInsets.fromLTRB(6, 4, 6, 4),
+                                child: Text(
+                                  '7 NOUVELLES MERVEILLES DE LA NATURE',
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: 0.6,
+                                    color: Color(0xFF059669),
+                                  ),
+                                ),
+                              ),
+                              ...nature.map(buildWonderTile),
+                            ],
+                            if (modern.isNotEmpty) ...[
+                              const Padding(
+                                padding: EdgeInsets.fromLTRB(6, 12, 6, 4),
                                 child: Text(
                                   '7 NOUVELLES MERVEILLES DU MONDE',
                                   style: TextStyle(

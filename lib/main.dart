@@ -25,8 +25,8 @@ import 'widgets/viewer_management_screen.dart';
 import 'widgets/world_map_tab.dart';
 import 'widgets/world_wonders.dart';
 
-const int appBuildNumber = 38;
-const String appVersionLabel = "1.0.37";
+const int appBuildNumber = 39;
+const String appVersionLabel = "1.0.38";
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -478,6 +478,56 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
       );
     }
+  }
+
+  Future<void> _promptAssignAlbumToWonder(AlbumNode node) async {
+    final pickedWonderId = await showAssignWonderToAlbumDialog(
+      context,
+      albumId: node.id,
+      albumName: node.name,
+      wonderStates: _wonderStates,
+    );
+    if (pickedWonderId == null) return;
+
+    final wonder = kWorldWonders.firstWhere((w) => w.id == pickedWonderId);
+    final prev = _wonderStates[pickedWonderId] ?? const WonderUserState();
+    final isAlreadyAssigned = prev.assignedAlbumId == node.id;
+
+    final nextStates = Map<String, WonderUserState>.from(_wonderStates);
+    if (isAlreadyAssigned) {
+      nextStates[pickedWonderId] = prev.copyWith(
+        clearAssignedAlbumId: true,
+        albumUnlinked: true,
+        manualVisited: prev.assignedPhotoIds.isNotEmpty,
+      );
+    } else {
+      nextStates[pickedWonderId] = prev.copyWith(
+        assignedAlbumId: node.id,
+        albumUnlinked: false,
+        manualVisited: true,
+      );
+    }
+
+    if (mounted) {
+      setState(() => _wonderStates = nextStates);
+    } else {
+      _wonderStates = nextStates;
+    }
+    await WondersStorage.save(nextStates);
+
+    if (!mounted) return;
+    final emoji = wonder.category == WonderCategory.nature ? '🌿' : '🏛️';
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        backgroundColor: const Color(0xFF0F172A),
+        content: Text(
+          isAlreadyAssigned
+              ? 'Album dissocié de ${wonder.name}'
+              : '$emoji "${node.name}" associé à ${wonder.name}',
+          style: const TextStyle(color: Colors.white),
+        ),
+      ),
+    );
   }
 
   Future<void> _checkLaunchUpdate() async {
@@ -1557,7 +1607,8 @@ class _HomeScreenState extends State<HomeScreen> {
     }
     for (final wonder in kWorldWonders) {
       if (_wonderStates[wonder.id]?.assignedAlbumId == node.id) {
-        badges.add('🏛️ ${wonder.name}');
+        final emoji = wonder.category == WonderCategory.nature ? '🌿' : '🏛️';
+        badges.add('$emoji ${wonder.name}');
       }
     }
     return badges;
@@ -4552,7 +4603,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                           border: Border.all(color: const Color(0xFFD97706).withOpacity(0.32)),
                                         ),
                                         child: Text(
-                                          '🏛️ ${assignedWonder.name}',
+                                          '${assignedWonder.category == WonderCategory.nature ? '🌿' : '🏛️'} ${assignedWonder.name}',
                                           style: const TextStyle(
                                             fontSize: 10.5,
                                             fontWeight: FontWeight.w600,
@@ -4859,6 +4910,27 @@ class _HomeScreenState extends State<HomeScreen> {
               onTap: () {
                 Navigator.of(dialogCtx).pop();
                 _showAssignCountryToAlbumDialog(node);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.account_balance_rounded, color: Color(0xFF059669)),
+              title: const Text("Merveille du monde / Nature", style: TextStyle(fontSize: 14)),
+              subtitle: Builder(
+                builder: (_) {
+                  final linked = kWorldWonders
+                      .where((w) => _wonderStates[w.id]?.assignedAlbumId == node.id)
+                      .toList();
+                  final label = linked.isNotEmpty
+                      ? linked
+                          .map((w) => '${w.category == WonderCategory.nature ? '🌿' : '🏛️'} ${w.name}')
+                          .join(', ')
+                      : 'Aucune merveille assignée';
+                  return Text(label, style: const TextStyle(fontSize: 11, color: Color(0xFF64748B)));
+                },
+              ),
+              onTap: () {
+                Navigator.of(dialogCtx).pop();
+                _promptAssignAlbumToWonder(node);
               },
             ),
             ListTile(
