@@ -1,6 +1,6 @@
 {
-  "version": "1.0.41",
-  "buildNumber": 42,
+  "version": "1.0.42",
+  "buildNumber": 43,
   "apkUrl": "https://github.com/bdewev18-droid/Gallerie/releases/latest/download/app-release.apk",
-  "releaseNotes": "v1.0.41 : Vrai carrousel fluide dans la popin des merveilles (photo de présentation + photos perso, flèches, miniatures cliquables et choix de la photo de couverture) ; raccourcis clavier en mode diapo (←/→ naviguer, X rejeter, S à choisir/comparer, Q cœur) ; correction de la fermeture automatique du bandeau Annuler dans le flux."
+  "releaseNotes": "v1.0.42 : Suppression en lot des photos rejetées par journée dans l'album en cours ; vrai carrousel + couverture des merveilles ; raccourcis clavier en mode diapo (←/→, X, S, Q) ; rubrique Photos par personne ; flux Nouveautés depuis décembre 2026 avec masquage synchronisé."
 }

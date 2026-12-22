@@ -26,8 +26,8 @@ import 'widgets/viewer_management_screen.dart';
 import 'widgets/world_map_tab.dart';
 import 'widgets/world_wonders.dart';
 
-const int appBuildNumber = 42;
-const String appVersionLabel = "1.0.41";
+const int appBuildNumber = 43;
+const String appVersionLabel = "1.0.42";
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -11741,12 +11741,23 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
                             itemBuilder: (_, idx) {
                               final key = dayKeys[idx];
                               final dayItems = byDay[key]!;
+                              final dayTitle = _formatDayTitle(key, tripStart);
+                              final rejectedForDay = dayItems
+                                  .where(
+                                    (m) =>
+                                        (widget.ratingsByPhotoId?[m.id]?.status ?? PhotoFlagStatus.neutral) ==
+                                        PhotoFlagStatus.reject,
+                                  )
+                                  .toList();
                               return Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Padding(
                                     padding: const EdgeInsets.symmetric(vertical: 8),
-                                    child: Row(
+                                    child: Wrap(
+                                      spacing: 8,
+                                      runSpacing: 6,
+                                      crossAxisAlignment: WrapCrossAlignment.center,
                                       children: [
                                         Container(
                                           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
@@ -11755,7 +11766,7 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
                                             borderRadius: BorderRadius.circular(10),
                                           ),
                                           child: Text(
-                                            _formatDayTitle(key, tripStart),
+                                            dayTitle,
                                             style: const TextStyle(
                                               fontSize: 13,
                                               fontWeight: FontWeight.bold,
@@ -11763,11 +11774,81 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
                                             ),
                                           ),
                                         ),
-                                        const SizedBox(width: 8),
                                         Text(
                                           '${dayItems.length} souvenir(s)',
                                           style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
                                         ),
+                                        if (rejectedForDay.isNotEmpty)
+                                          OutlinedButton.icon(
+                                            style: OutlinedButton.styleFrom(
+                                              foregroundColor: const Color(0xFFDC2626),
+                                              backgroundColor: const Color(0xFFFEF2F2),
+                                              side: const BorderSide(color: Color(0xFFFCA5A5)),
+                                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                              minimumSize: const Size(0, 30),
+                                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                            ),
+                                            onPressed: () async {
+                                              final messenger = ScaffoldMessenger.maybeOf(context);
+                                              final ok = await showDialog<bool>(
+                                                context: context,
+                                                builder: (ctx) => AlertDialog(
+                                                  backgroundColor: Colors.white,
+                                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+                                                  title: Text(
+                                                    'Supprimer ${rejectedForDay.length} photo(s) rejetée(s) ?',
+                                                    style: const TextStyle(
+                                                      fontSize: 16,
+                                                      fontWeight: FontWeight.bold,
+                                                      color: Color(0xFF1E293B),
+                                                    ),
+                                                  ),
+                                                  content: Text(
+                                                    'Journée : $dayTitle\n\nElles seront retirées de l\'album de voyage et placées en corbeille (les originaux restent conservés sur Google Drive).',
+                                                    style: const TextStyle(fontSize: 13, color: Color(0xFF475569)),
+                                                  ),
+                                                  actions: [
+                                                    TextButton(
+                                                      onPressed: () => Navigator.of(ctx).pop(false),
+                                                      child: const Text('Annuler'),
+                                                    ),
+                                                    FilledButton(
+                                                      style: FilledButton.styleFrom(
+                                                        backgroundColor: const Color(0xFFEF4444),
+                                                      ),
+                                                      onPressed: () => Navigator.of(ctx).pop(true),
+                                                      child: Text('Supprimer (${rejectedForDay.length})'),
+                                                    ),
+                                                  ],
+                                                ),
+                                              );
+                                              if (ok == true) {
+                                                await widget.onBulkDeleteTripPhotos(rejectedForDay);
+                                                if (mounted) {
+                                                  setState(() {
+                                                    for (final p in rejectedForDay) {
+                                                      _selectedIds.remove(p.id);
+                                                    }
+                                                  });
+                                                  messenger?.showSnackBar(
+                                                    SnackBar(
+                                                      backgroundColor: const Color(0xFF0F172A),
+                                                      content: Text(
+                                                        '${rejectedForDay.length} photo(s) rejetée(s) supprimée(s) ($dayTitle)',
+                                                        style: const TextStyle(color: Colors.white),
+                                                      ),
+                                                    ),
+                                                  );
+                                                }
+                                              }
+                                            },
+                                            icon: const Icon(Icons.delete_sweep_outlined, size: 15),
+                                            label: Text(
+                                              'Suppr. rejetées (${rejectedForDay.length})',
+                                              style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
+                                            ),
+                                          ),
                                       ],
                                     ),
                                   ),
