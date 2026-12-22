@@ -38,6 +38,57 @@ class WorldWonder {
     required this.imageUrl,
     required this.keywords,
   });
+
+  String get assetImagePath => 'assets/images/wonders/$id.jpg';
+}
+
+class WonderCoverImage extends StatelessWidget {
+  final WorldWonder wonder;
+  final String? userPhotoUrl;
+  final BoxFit fit;
+  final double fallbackFlagSize;
+
+  const WonderCoverImage({
+    super.key,
+    required this.wonder,
+    this.userPhotoUrl,
+    this.fit = BoxFit.cover,
+    this.fallbackFlagSize = 24,
+  });
+
+  Widget _buildFallback() {
+    return Container(
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          colors: [Color(0xFF0E7490), Color(0xFFF97316)],
+        ),
+      ),
+      child: Center(
+        child: Text(wonder.flag, style: TextStyle(fontSize: fallbackFlagSize)),
+      ),
+    );
+  }
+
+  Widget _buildBundledAsset() {
+    return Image.asset(
+      wonder.assetImagePath,
+      fit: fit,
+      errorBuilder: (_, __, ___) => _buildFallback(),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final url = userPhotoUrl?.trim();
+    if (url != null && url.isNotEmpty) {
+      return Image.network(
+        url,
+        fit: fit,
+        errorBuilder: (_, __, ___) => _buildBundledAsset(),
+      );
+    }
+    return _buildBundledAsset();
+  }
 }
 
 class WonderAlbumOption {
@@ -684,19 +735,12 @@ class _WonderDetailSheetState extends State<WonderDetailSheet> {
               child: SizedBox(
                 height: 200,
                 width: double.infinity,
-                child: Image.network(
-                  w.imageUrl,
-                  fit: BoxFit.cover,
-                  errorBuilder: (_, __, ___) => Container(
-                    decoration: const BoxDecoration(
-                      gradient: LinearGradient(
-                        colors: [Color(0xFF0E7490), Color(0xFFF97316)],
-                      ),
-                    ),
-                    child: Center(
-                      child: Text(w.flag, style: const TextStyle(fontSize: 56)),
-                    ),
-                  ),
+                child: WonderCoverImage(
+                  wonder: w,
+                  userPhotoUrl: eval.photos.isNotEmpty
+                      ? (eval.photos.first.largePreviewUrl ?? eval.photos.first.thumbnailUrl)
+                      : null,
+                  fallbackFlagSize: 56,
                 ),
               ),
             ),

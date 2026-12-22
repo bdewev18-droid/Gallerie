@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gallerie/widgets/world_wonders.dart';
@@ -131,6 +133,11 @@ void main() {
       for (final w in nature) {
         expect(w.description.length, greaterThan(60));
         expect(w.imageUrl, startsWith('https://commons.wikimedia.org/'));
+      }
+      for (final w in kWorldWonders) {
+        final f = File(w.assetImagePath);
+        expect(f.existsSync(), isTrue, reason: 'Missing bundled image for ${w.id}');
+        expect(f.lengthSync(), greaterThan(5000), reason: 'Empty bundled image for ${w.id}');
       }
     });
 

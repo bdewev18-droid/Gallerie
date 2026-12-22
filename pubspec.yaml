@@ -2,7 +2,7 @@ name: gallerie
 description: "Galerie de photos connectee a Google Drive et Lightroom."
 publish_to: 'none'
 
-version: 1.0.38+39
+version: 1.0.39+40
 
 environment:
   sdk: ">=3.8.0 <4.0.0"
@@ -35,3 +35,4 @@ flutter:
     - assets/data/world_countries.json
     - assets/data/france_regions.json
     - assets/data/france_departements.json
+    - assets/images/wonders/

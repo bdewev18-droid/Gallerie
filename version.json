@@ -1,6 +1,6 @@
 {
-  "version": "1.0.38",
-  "buildNumber": 39,
+  "version": "1.0.39",
+  "buildNumber": 40,
   "apkUrl": "https://github.com/bdewev18-droid/Gallerie/releases/latest/download/app-release.apk",
-  "releaseNotes": "v1.0.38 : Ajout de la rubrique dédiée '🌿 Nature (7)' avec les 7 Nouvelles Merveilles de la Nature (Amazonie, Baie d'Ha Long, Chutes d'Iguazú, Île de Jeju, Île de Komodo, Rivière souterraine de Puerto Princesa, Montagne de la Table), fiches détaillées sur la carte et assignation directe depuis le menu d'un album."
+  "releaseNotes": "v1.0.39 : Images de présentation intégrées pour les 21 merveilles du monde sans album/photo liée, et assignation en sélection multiple de photos vers une merveille (galerie, albums, recherche, carte et album en cours)."
 }

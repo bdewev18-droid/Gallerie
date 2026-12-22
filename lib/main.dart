@@ -25,8 +25,8 @@ import 'widgets/viewer_management_screen.dart';
 import 'widgets/world_map_tab.dart';
 import 'widgets/world_wonders.dart';
 
-const int appBuildNumber = 39;
-const String appVersionLabel = "1.0.38";
+const int appBuildNumber = 40;
+const String appVersionLabel = "1.0.39";
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -478,6 +478,72 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
       );
     }
+  }
+
+  Future<bool> _promptBulkAssignPhotosToWonder(BuildContext ctx, List<PhotoItem> photos) async {
+    final imagePhotos = photos.where((p) => !p.isVideo).toList();
+    if (imagePhotos.isEmpty) {
+      if (ctx.mounted) {
+        ScaffoldMessenger.of(ctx).showSnackBar(
+          const SnackBar(
+            backgroundColor: Color(0xFF0F172A),
+            content: Text(
+              'Sélectionnez au moins une photo pour le carrousel de la merveille.',
+              style: TextStyle(color: Colors.white),
+            ),
+          ),
+        );
+      }
+      return false;
+    }
+
+    final pickedWonderId = await showAssignWonderDialog(
+      ctx,
+      photoId: -1,
+      wonderStates: _wonderStates,
+      photoTitle: '${imagePhotos.length} photo(s) sélectionnée(s)',
+    );
+    if (pickedWonderId == null) return false;
+
+    final wonder = kWorldWonders.firstWhere((w) => w.id == pickedWonderId);
+    final prev = _wonderStates[pickedWonderId] ?? const WonderUserState();
+    final nextIds = List<int>.from(prev.assignedPhotoIds);
+    int addedCount = 0;
+    for (final p in imagePhotos.reversed) {
+      if (!nextIds.contains(p.id)) {
+        nextIds.insert(0, p.id);
+        addedCount++;
+      }
+    }
+
+    final nextStates = Map<String, WonderUserState>.from(_wonderStates);
+    nextStates[pickedWonderId] = prev.copyWith(
+      manualVisited: true,
+      assignedPhotoIds: nextIds,
+    );
+
+    if (mounted) {
+      setState(() => _wonderStates = nextStates);
+    } else {
+      _wonderStates = nextStates;
+    }
+    await WondersStorage.save(nextStates);
+
+    if (ctx.mounted) {
+      final emoji = wonder.category == WonderCategory.nature ? '🌿' : '🏛️';
+      ScaffoldMessenger.of(ctx).showSnackBar(
+        SnackBar(
+          backgroundColor: const Color(0xFF0F172A),
+          content: Text(
+            addedCount > 0
+                ? '$emoji $addedCount photo(s) ajoutée(s) au carrousel de ${wonder.name}'
+                : '$emoji Ces photos sont déjà dans le carrousel de ${wonder.name}',
+            style: const TextStyle(color: Colors.white),
+          ),
+        ),
+      );
+    }
+    return true;
   }
 
   Future<void> _promptAssignAlbumToWonder(AlbumNode node) async {
@@ -2097,6 +2163,7 @@ class _HomeScreenState extends State<HomeScreen> {
             );
           },
           onBulkDeleteTripPhotos: _handleBulkDeletePhotos,
+          onBulkAssignWonder: _promptBulkAssignPhotosToWonder,
           likesByPhotoId: _likesByPhotoId,
           ratingsByPhotoId: _ratingsByPhotoId,
           onToggleLike: _handleTogglePhotoLike,
@@ -4152,6 +4219,7 @@ class _HomeScreenState extends State<HomeScreen> {
               onSharePhoto: _openShareDialogForPhoto,
               getAssignedWondersForPhoto: _getAssignedWondersForPhoto,
               onAssignWonder: _promptAssignPhotoToWonder,
+              onBulkAssignWonder: _promptBulkAssignPhotosToWonder,
             ),
           ),
         );
@@ -4194,6 +4262,7 @@ class _HomeScreenState extends State<HomeScreen> {
               onSharePhoto: _openShareDialogForPhoto,
               getAssignedWondersForPhoto: _getAssignedWondersForPhoto,
               onAssignWonder: _promptAssignPhotoToWonder,
+              onBulkAssignWonder: _promptBulkAssignPhotosToWonder,
             ),
           ),
         );
@@ -4241,6 +4310,7 @@ class _HomeScreenState extends State<HomeScreen> {
               onBulkDeletePhotos: _handleBulkDeletePhotos,
               getAssignedWondersForPhoto: _getAssignedWondersForPhoto,
               onAssignWonder: _promptAssignPhotoToWonder,
+              onBulkAssignWonder: _promptBulkAssignPhotosToWonder,
             ),
           ),
         );
@@ -4317,6 +4387,7 @@ class _HomeScreenState extends State<HomeScreen> {
       onBulkDeletePhotos: _handleBulkDeletePhotos,
       getAssignedWondersForPhoto: _getAssignedWondersForPhoto,
       onAssignWonder: _promptAssignPhotoToWonder,
+      onBulkAssignWonder: _promptBulkAssignPhotosToWonder,
     );
   }
 
@@ -4842,6 +4913,7 @@ class _HomeScreenState extends State<HomeScreen> {
           onSharePhoto: _openShareDialogForPhoto,
           getAssignedWondersForPhoto: _getAssignedWondersForPhoto,
           onAssignWonder: _promptAssignPhotoToWonder,
+          onBulkAssignWonder: _promptBulkAssignPhotosToWonder,
         ),
       ),
     );
@@ -5491,6 +5563,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 onDeletePhoto: _handleDeletePhoto,
                 getAssignedWondersForPhoto: _getAssignedWondersForPhoto,
                 onAssignWonder: _promptAssignPhotoToWonder,
+                onBulkAssignWonder: _promptBulkAssignPhotosToWonder,
               ),
             ),
           ),
@@ -6279,6 +6352,7 @@ class PhotoGridScreen extends StatefulWidget {
   final void Function(PhotoItem photo)? onSharePhoto;
   final List<WorldWonder> Function(int photoId)? getAssignedWondersForPhoto;
   final Future<void> Function(BuildContext context, PhotoItem photo)? onAssignWonder;
+  final Future<bool> Function(BuildContext context, List<PhotoItem> photos)? onBulkAssignWonder;
 
   const PhotoGridScreen({
     super.key,
@@ -6306,6 +6380,7 @@ class PhotoGridScreen extends StatefulWidget {
     this.onSharePhoto,
     this.getAssignedWondersForPhoto,
     this.onAssignWonder,
+    this.onBulkAssignWonder,
   });
 
   @override
@@ -6592,6 +6667,7 @@ class _PhotoGridScreenState extends State<PhotoGridScreen> {
               onSharePhoto: widget.onSharePhoto,
               getAssignedWondersForPhoto: widget.getAssignedWondersForPhoto,
               onAssignWonder: widget.onAssignWonder,
+              onBulkAssignWonder: widget.onBulkAssignWonder,
             ),
           ),
         ],
@@ -6621,6 +6697,7 @@ class PhotoGridBody extends StatefulWidget {
   final void Function(PhotoItem photo)? onSharePhoto;
   final List<WorldWonder> Function(int photoId)? getAssignedWondersForPhoto;
   final Future<void> Function(BuildContext context, PhotoItem photo)? onAssignWonder;
+  final Future<bool> Function(BuildContext context, List<PhotoItem> photos)? onBulkAssignWonder;
 
   const PhotoGridBody({
     super.key,
@@ -6644,6 +6721,7 @@ class PhotoGridBody extends StatefulWidget {
     this.onSharePhoto,
     this.getAssignedWondersForPhoto,
     this.onAssignWonder,
+    this.onBulkAssignWonder,
   });
 
   @override
@@ -7085,7 +7163,8 @@ class _PhotoGridBodyState extends State<PhotoGridBody> {
         (widget.onAssignAlbum != null ||
             widget.onDeletePhoto != null ||
             widget.onBulkAssignAlbum != null ||
-            widget.onBulkDeletePhotos != null);
+            widget.onBulkDeletePhotos != null ||
+            widget.onBulkAssignWonder != null);
     final selectedPhotos = photos.where((p) => _selectedPhotoIds.contains(p.id)).toList();
 
     return LayoutBuilder(
@@ -7535,47 +7614,88 @@ class _PhotoGridBodyState extends State<PhotoGridBody> {
             ),
             if (_isSelectionMode && selectedPhotos.isNotEmpty)
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                 decoration: const BoxDecoration(
                   color: Color(0xFFFFFFFF),
                   border: Border(top: BorderSide(color: Color(0xFFEBDDC6))),
                 ),
                 child: SafeArea(
                   top: false,
-                  child: Row(
-                    children: [
-                      if (widget.onAssignAlbum != null || widget.onBulkAssignAlbum != null)
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: const Color(0xFF0EA5E9),
-                              side: const BorderSide(color: Color(0xFFF97316)),
-                              padding: const EdgeInsets.symmetric(vertical: 11),
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  child: Builder(
+                    builder: (barCtx) {
+                      final canAlbum = widget.onAssignAlbum != null || widget.onBulkAssignAlbum != null;
+                      final imageCount = selectedPhotos.where((p) => !p.isVideo).length;
+                      final canWonder = widget.onBulkAssignWonder != null && imageCount > 0;
+                      final canDelete = widget.onDeletePhoto != null || widget.onBulkDeletePhotos != null;
+                      final buttons = <Widget>[
+                        if (canAlbum)
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: const Color(0xFF0EA5E9),
+                                side: const BorderSide(color: Color(0xFFF97316)),
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 11),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                              ),
+                              onPressed: () => _promptBulkAssignAlbum(barCtx, selectedPhotos),
+                              icon: const Icon(Icons.create_new_folder_outlined, size: 16),
+                              label: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text('Album (${selectedPhotos.length})', style: const TextStyle(fontSize: 12.5)),
+                              ),
                             ),
-                            onPressed: () => _promptBulkAssignAlbum(context, selectedPhotos),
-                            icon: const Icon(Icons.create_new_folder_outlined, size: 17),
-                            label: Text('Album (${selectedPhotos.length})', style: const TextStyle(fontSize: 12.5)),
                           ),
-                        ),
-                      if ((widget.onAssignAlbum != null || widget.onBulkAssignAlbum != null) &&
-                          (widget.onDeletePhoto != null || widget.onBulkDeletePhotos != null))
-                        const SizedBox(width: 10),
-                      if (widget.onDeletePhoto != null || widget.onBulkDeletePhotos != null)
-                        Expanded(
-                          child: FilledButton.icon(
-                            style: FilledButton.styleFrom(
-                              backgroundColor: const Color(0xFFEF4444),
-                              foregroundColor: Colors.white,
-                              padding: const EdgeInsets.symmetric(vertical: 11),
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        if (canWonder)
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: const Color(0xFFD97706),
+                                backgroundColor: const Color(0xFFFFFBEB),
+                                side: const BorderSide(color: Color(0xFFF59E0B)),
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 11),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                              ),
+                              onPressed: () async {
+                                final assigned = await widget.onBulkAssignWonder!(barCtx, selectedPhotos);
+                                if (assigned && mounted) {
+                                  setState(() {
+                                    _isSelectionMode = false;
+                                    _selectedPhotoIds.clear();
+                                  });
+                                }
+                              },
+                              icon: const Icon(Icons.account_balance_rounded, size: 16),
+                              label: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text('Merveille ($imageCount)', style: const TextStyle(fontSize: 12.5)),
+                              ),
                             ),
-                            onPressed: () => _confirmBulkDelete(context, selectedPhotos),
-                            icon: const Icon(Icons.delete_outline, size: 17),
-                            label: Text('Corbeille (${selectedPhotos.length})', style: const TextStyle(fontSize: 12.5)),
                           ),
-                        ),
-                    ],
+                        if (canDelete)
+                          Expanded(
+                            child: FilledButton.icon(
+                              style: FilledButton.styleFrom(
+                                backgroundColor: const Color(0xFFEF4444),
+                                foregroundColor: Colors.white,
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 11),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                              ),
+                              onPressed: () => _confirmBulkDelete(barCtx, selectedPhotos),
+                              icon: const Icon(Icons.delete_outline, size: 16),
+                              label: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text('Corbeille (${selectedPhotos.length})', style: const TextStyle(fontSize: 12.5)),
+                              ),
+                            ),
+                          ),
+                      ];
+                      final spaced = <Widget>[];
+                      for (var i = 0; i < buttons.length; i++) {
+                        if (i > 0) spaced.add(const SizedBox(width: 8));
+                        spaced.add(buttons[i]);
+                      }
+                      return Row(children: spaced);
+                    },
                   ),
                 ),
               ),
@@ -8876,6 +8996,7 @@ class PhotoSearchScreen extends StatefulWidget {
   final Future<void> Function(PhotoItem photo)? onDeletePhoto;
   final List<WorldWonder> Function(int photoId)? getAssignedWondersForPhoto;
   final Future<void> Function(BuildContext context, PhotoItem photo)? onAssignWonder;
+  final Future<bool> Function(BuildContext context, List<PhotoItem> photos)? onBulkAssignWonder;
 
   const PhotoSearchScreen({
     super.key,
@@ -8891,6 +9012,7 @@ class PhotoSearchScreen extends StatefulWidget {
     this.onDeletePhoto,
     this.getAssignedWondersForPhoto,
     this.onAssignWonder,
+    this.onBulkAssignWonder,
   });
 
   @override
@@ -8966,6 +9088,7 @@ class _PhotoSearchScreenState extends State<PhotoSearchScreen> {
                   onDeletePhoto: widget.onDeletePhoto,
                   getAssignedWondersForPhoto: widget.getAssignedWondersForPhoto,
                   onAssignWonder: widget.onAssignWonder,
+                  onBulkAssignWonder: widget.onBulkAssignWonder,
                 ),
         ),
       ],
@@ -9948,6 +10071,7 @@ class _ActiveTripScreen extends StatefulWidget {
   final Future<void> Function(String albumName, String? parentFolderId)? onArchiveAndFinishTrip;
   final Future<void> Function() onTerminateTrip;
   final Future<void> Function(List<PhotoItem> photos) onBulkDeleteTripPhotos;
+  final Future<bool> Function(BuildContext context, List<PhotoItem> photos)? onBulkAssignWonder;
   final Future<void> Function(PhotoItem photo, List<PhotoItem> allTripMedia) onOpenPhoto;
   final Map<int, List<PhotoLikeRecord>>? likesByPhotoId;
   final Map<int, PhotoRatingRecord>? ratingsByPhotoId;
@@ -9968,6 +10092,7 @@ class _ActiveTripScreen extends StatefulWidget {
     this.onArchiveAndFinishTrip,
     required this.onTerminateTrip,
     required this.onBulkDeleteTripPhotos,
+    this.onBulkAssignWonder,
     required this.onOpenPhoto,
     this.likesByPhotoId,
     this.ratingsByPhotoId,
@@ -11414,48 +11539,93 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
               ),
               child: SafeArea(
                 top: false,
-                child: SizedBox(
-                  width: double.infinity,
-                  child: FilledButton.icon(
-                    style: FilledButton.styleFrom(backgroundColor: const Color(0xFFEF4444)),
-                    onPressed: () async {
-                      final toDelete = media.where((m) => _selectedIds.contains(m.id)).toList();
-                      final ok = await showDialog<bool>(
-                        context: context,
-                        builder: (ctx) => AlertDialog(
-                          backgroundColor: Colors.white,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-                          title: Text(
-                            'Supprimer ${toDelete.length} photo(s) ?',
-                            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Color(0xFF1E293B)),
-                          ),
-                          content: const Text(
-                            'Elles seront retirées de l\'album de voyage (les originaux restent conservés sur Google Drive).',
-                            style: TextStyle(fontSize: 13, color: Color(0xFF475569)),
-                          ),
-                          actions: [
-                            TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Annuler')),
-                            FilledButton(
-                              style: FilledButton.styleFrom(backgroundColor: const Color(0xFFEF4444)),
-                              onPressed: () => Navigator.of(ctx).pop(true),
-                              child: const Text('Supprimer'),
+                child: Builder(
+                  builder: (barCtx) {
+                    final selectedMedia = media.where((m) => _selectedIds.contains(m.id)).toList();
+                    final imageCount = selectedMedia.where((m) => !m.isVideo).length;
+                    final canWonder = widget.onBulkAssignWonder != null && imageCount > 0;
+                    return Row(
+                      children: [
+                        if (canWonder) ...[
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: const Color(0xFFD97706),
+                                backgroundColor: const Color(0xFFFFFBEB),
+                                side: const BorderSide(color: Color(0xFFF59E0B)),
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 11),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                              ),
+                              onPressed: () async {
+                                final assigned = await widget.onBulkAssignWonder!(barCtx, selectedMedia);
+                                if (assigned && mounted) {
+                                  setState(() {
+                                    _isSelectionMode = false;
+                                    _selectedIds.clear();
+                                  });
+                                }
+                              },
+                              icon: const Icon(Icons.account_balance_rounded, size: 17),
+                              label: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text('Merveille ($imageCount)'),
+                              ),
                             ),
-                          ],
+                          ),
+                          const SizedBox(width: 10),
+                        ],
+                        Expanded(
+                          child: FilledButton.icon(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: const Color(0xFFEF4444),
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 11),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
+                            onPressed: () async {
+                              final toDelete = selectedMedia;
+                              final ok = await showDialog<bool>(
+                                context: context,
+                                builder: (ctx) => AlertDialog(
+                                  backgroundColor: Colors.white,
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+                                  title: Text(
+                                    'Supprimer ${toDelete.length} photo(s) ?',
+                                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Color(0xFF1E293B)),
+                                  ),
+                                  content: const Text(
+                                    'Elles seront retirées de l\'album de voyage (les originaux restent conservés sur Google Drive).',
+                                    style: TextStyle(fontSize: 13, color: Color(0xFF475569)),
+                                  ),
+                                  actions: [
+                                    TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Annuler')),
+                                    FilledButton(
+                                      style: FilledButton.styleFrom(backgroundColor: const Color(0xFFEF4444)),
+                                      onPressed: () => Navigator.of(ctx).pop(true),
+                                      child: const Text('Supprimer'),
+                                    ),
+                                  ],
+                                ),
+                              );
+                              if (ok == true) {
+                                await widget.onBulkDeleteTripPhotos(toDelete);
+                                if (mounted) {
+                                  setState(() {
+                                    _isSelectionMode = false;
+                                    _selectedIds.clear();
+                                  });
+                                }
+                              }
+                            },
+                            icon: const Icon(Icons.delete_outline_rounded, size: 17),
+                            label: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text('Supprimer (${_selectedIds.length})'),
+                            ),
+                          ),
                         ),
-                      );
-                      if (ok == true) {
-                        await widget.onBulkDeleteTripPhotos(toDelete);
-                        if (mounted) {
-                          setState(() {
-                            _isSelectionMode = false;
-                            _selectedIds.clear();
-                          });
-                        }
-                      }
-                    },
-                    icon: const Icon(Icons.delete_outline_rounded),
-                    label: Text('Supprimer (${_selectedIds.length})'),
-                  ),
+                      ],
+                    );
+                  },
                 ),
               ),
             ),

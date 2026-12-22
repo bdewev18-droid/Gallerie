@@ -1431,13 +1431,10 @@ class _WorldMapTabState extends State<WorldMapTab> {
                     child: SizedBox(
                       width: 64,
                       height: 64,
-                      child: Image.network(
-                        w.imageUrl,
-                        fit: BoxFit.cover,
-                        errorBuilder: (_, __, ___) => Container(
-                          color: const Color(0xFFF1F5F9),
-                          child: Center(child: Text(w.flag, style: const TextStyle(fontSize: 24))),
-                        ),
+                      child: WonderCoverImage(
+                        wonder: w,
+                        userPhotoUrl: eval.photos.isNotEmpty ? eval.photos.first.thumbnailUrl : null,
+                        fallbackFlagSize: 24,
                       ),
                     ),
                   ),
@@ -3254,7 +3251,6 @@ List<Marker> _buildWonderMapMarkers(
   return wonders.map((eval) {
     final w = eval.wonder;
     final userThumb = eval.photos.isNotEmpty ? eval.photos.first.thumbnailUrl : null;
-    final pinImage = userThumb ?? w.imageUrl;
     return Marker(
       point: LatLng(w.lat, w.lon),
       width: 66,
@@ -3288,12 +3284,10 @@ List<Marker> _buildWonderMapMarkers(
                 ],
               ),
               child: ClipOval(
-                child: Image.network(
-                  pinImage,
-                  fit: BoxFit.cover,
-                  errorBuilder: (_, __, ___) => Center(
-                    child: Text(w.flag, style: const TextStyle(fontSize: 20)),
-                  ),
+                child: WonderCoverImage(
+                  wonder: w,
+                  userPhotoUrl: userThumb,
+                  fallbackFlagSize: 20,
                 ),
               ),
             ),
