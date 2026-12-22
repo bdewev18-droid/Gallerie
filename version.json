@@ -1,6 +1,6 @@
 {
-  "version": "1.0.36",
-  "buildNumber": 37,
+  "version": "1.0.37",
+  "buildNumber": 38,
   "apkUrl": "https://github.com/bdewev18-droid/Gallerie/releases/latest/download/app-release.apk",
-  "releaseNotes": "v1.0.36 : Zoom et position conservés entre photos en diapo, 4e statut 'À choisir (?)' + Mode Comparer côte-à-côte sur séries consécutives (multi-sélection à garder, les autres passent en Rejetée), roue crantée Paramètres avec Partages/Profils intégrés et Album en cours mis en avant avec photo sur la HP."
+  "releaseNotes": "v1.0.37 : Assignation d'une photo à une Merveille du Monde (carrousel) + bouton Dissocier l'album + matching mot entier, Carte France dédiée par 13 Régions puis 96 Départements (dossiers français photos & vidéos), date de prise de vue en diapo, extraction EXIF/nom de fichier pour tri chronologique réel, réorganisation manuelle et archivage/clôture de l'album en cours."
 }

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
+import 'france_map.dart';
 import 'travel_journal.dart';
 import 'world_wonders.dart';
 
@@ -275,7 +276,8 @@ class WorldMapTab extends StatefulWidget {
   final String? selectedYear;
   final void Function(String? year)? onYearChanged;
   final List<WonderAlbumOption> wonderAlbums;
-  final List<WonderPhotoPreview> Function(List<String> albumIds, WorldWonder wonder)? onFetchWonderPhotos;
+  final Map<String, WonderUserState>? wonderStates;
+  final List<WonderPhotoPreview> Function(List<String> albumIds, List<int> assignedPhotoIds, WorldWonder wonder)? onFetchWonderPhotos;
   final int totalPhotos;
   final int totalVideos;
   final bool isVideoMode;
@@ -284,6 +286,10 @@ class WorldMapTab extends StatefulWidget {
   final void Function(CountryVisitStats stats) onOpenCountryMedia;
   final void Function(CountryVisitStats stats)? onDeleteCountry;
   final VoidCallback? onWonderStatesChanged;
+  final List<FranceFolderOption> franceFolders;
+  final FranceZoneMediaCounts Function(List<String> albumIds, FranceZoneGeo zone)? onResolveFranceZoneCounts;
+  final void Function(String title, List<String> albumIds, FranceZoneGeo zone)? onOpenFranceZoneMedia;
+  final void Function(String albumId)? onOpenFranceFolder;
 
   const WorldMapTab({
     super.key,
@@ -293,6 +299,7 @@ class WorldMapTab extends StatefulWidget {
     this.selectedYear,
     this.onYearChanged,
     this.wonderAlbums = const [],
+    this.wonderStates,
     this.onFetchWonderPhotos,
     required this.totalPhotos,
     required this.totalVideos,
@@ -302,6 +309,10 @@ class WorldMapTab extends StatefulWidget {
     required this.onOpenCountryMedia,
     this.onDeleteCountry,
     this.onWonderStatesChanged,
+    this.franceFolders = const [],
+    this.onResolveFranceZoneCounts,
+    this.onOpenFranceZoneMedia,
+    this.onOpenFranceFolder,
   });
 
   @override
@@ -313,13 +324,22 @@ class _WorldMapTabState extends State<WorldMapTab> {
   List<_CountryGeoShape>? _shapes;
   final MapController _mapController = MapController();
   double _currentZoom = 2.2;
-  String _wonderFilter = 'none'; // 'none', 'all', 'modern', 'ancient', 'visited'
+  String _wonderFilter = 'none'; // 'none', 'france', 'all', 'modern', 'ancient', 'visited'
   Map<String, WonderUserState> _wonderStates = {};
   List<TravelJournalEntry> _journalEntries = [];
+  List<FranceZoneGeo>? _franceRegions;
+  List<FranceZoneGeo>? _franceDepartments;
+  Map<String, List<String>> _franceAssignments = {};
+  String? _selectedFranceRegionCode;
+  bool _loadingFranceData = false;
   String? _highlightedIso;
   bool _showListMode = false;
   bool _isSatellite = true;
   final bool _showRoutes = false;
+
+  bool get _isFranceMode => _wonderFilter == 'france';
+  bool get _isWondersMode => _wonderFilter != 'none' && _wonderFilter != 'france';
+  bool get _isFranceDepartmentLevel => _currentZoom >= 6.8 || _selectedFranceRegionCode != null;
 
   @override
   void initState() {
@@ -327,6 +347,222 @@ class _WorldMapTabState extends State<WorldMapTab> {
     _loadGeoJson();
     _loadWonderStates();
     _loadJournalEntries();
+  }
+
+  Future<void> _loadFranceData() async {
+    if (_loadingFranceData) return;
+    if (_franceRegions != null && _franceDepartments != null) return;
+    _loadingFranceData = true;
+    try {
+      final results = await Future.wait([
+        FranceGeoLoader.loadRegions(),
+        FranceGeoLoader.loadDepartments(),
+        FranceAssignmentsStorage.load(),
+      ]);
+      if (!mounted) return;
+      setState(() {
+        _franceRegions = results[0] as List<FranceZoneGeo>;
+        _franceDepartments = results[1] as List<FranceZoneGeo>;
+        _franceAssignments = results[2] as Map<String, List<String>>;
+      });
+    } catch (_) {
+    } finally {
+      _loadingFranceData = false;
+    }
+  }
+
+  void _enterFranceMode() {
+    _loadFranceData();
+    setState(() {
+      _wonderFilter = 'france';
+      _selectedFranceRegionCode = null;
+    });
+    if (!_showListMode) {
+      _mapController.move(const LatLng(46.6, 2.5), 5.6);
+      setState(() => _currentZoom = 5.6);
+    }
+  }
+
+  ({List<FranceZoneStats> regions, List<FranceZoneStats> departments}) _evaluateFranceZones() {
+    final regions = _franceRegions ?? const <FranceZoneGeo>[];
+    final departments = _franceDepartments ?? const <FranceZoneGeo>[];
+    final foldersById = {for (final f in widget.franceFolders) f.id: f};
+    final regionNameByCode = {for (final r in regions) r.code: r.name};
+
+    final deptStatsList = <FranceZoneStats>[];
+    final deptsByRegionCode = <String, List<FranceZoneStats>>{};
+
+    for (final d in departments) {
+      final assignedIds = _franceAssignments[d.id] ?? const <String>[];
+      final directFolders = assignedIds.map((id) => foldersById[id]).whereType<FranceFolderOption>().toList();
+      final counts = widget.onResolveFranceZoneCounts != null
+          ? widget.onResolveFranceZoneCounts!(assignedIds, d)
+          : const FranceZoneMediaCounts();
+      final stat = FranceZoneStats(
+        zone: d,
+        parentRegionName: d.regionCode != null ? regionNameByCode[d.regionCode] : null,
+        directFolders: directFolders,
+        allFolders: directFolders,
+        photoCount: counts.photoCount,
+        videoCount: counts.videoCount,
+        gpsCount: counts.gpsCount,
+      );
+      deptStatsList.add(stat);
+      if (d.regionCode != null) {
+        deptsByRegionCode.putIfAbsent(d.regionCode!, () => []).add(stat);
+      }
+    }
+
+    final regionStatsList = <FranceZoneStats>[];
+    for (final r in regions) {
+      final childDepts = deptsByRegionCode[r.code] ?? const <FranceZoneStats>[];
+      final directIds = _franceAssignments[r.id] ?? const <String>[];
+      final directFolders = directIds.map((id) => foldersById[id]).whereType<FranceFolderOption>().toList();
+      final combinedIds = <String>{
+        ...directIds,
+        for (final d in childDepts) ...(_franceAssignments[d.zone.id] ?? const <String>[]),
+      }.toList();
+      final allFolders = combinedIds.map((id) => foldersById[id]).whereType<FranceFolderOption>().toList();
+      final counts = widget.onResolveFranceZoneCounts != null
+          ? widget.onResolveFranceZoneCounts!(combinedIds, r)
+          : const FranceZoneMediaCounts();
+      regionStatsList.add(
+        FranceZoneStats(
+          zone: r,
+          directFolders: directFolders,
+          allFolders: allFolders,
+          photoCount: counts.photoCount,
+          videoCount: counts.videoCount,
+          gpsCount: counts.gpsCount,
+          childDepartments: childDepts,
+        ),
+      );
+    }
+
+    return (regions: regionStatsList, departments: deptStatsList);
+  }
+
+  Future<void> _toggleFranceFolderAssignment(String zoneId, String albumId) async {
+    final next = <String, List<String>>{
+      for (final e in _franceAssignments.entries) e.key: List<String>.from(e.value),
+    };
+    final list = next.putIfAbsent(zoneId, () => []);
+    if (list.contains(albumId)) {
+      list.remove(albumId);
+    } else {
+      list.add(albumId);
+    }
+    if (list.isEmpty) {
+      next.remove(zoneId);
+    }
+    setState(() => _franceAssignments = next);
+    await FranceAssignmentsStorage.save(next);
+  }
+
+  void _openFranceZoneDetails(FranceZoneStats initialStats) {
+    final isCompact = MediaQuery.of(context).size.width < 700;
+    final zoneId = initialStats.zone.id;
+
+    FranceZoneStats resolveLatest() {
+      final evaluated = _evaluateFranceZones();
+      final pool = initialStats.zone.kind == FranceZoneKind.region
+          ? evaluated.regions
+          : evaluated.departments;
+      return pool.firstWhere(
+        (s) => s.zone.id == zoneId,
+        orElse: () => initialStats,
+      );
+    }
+
+    Widget buildSheet(BuildContext sheetCtx, ScrollController scrollCtrl, void Function(VoidCallback) setSheetState) {
+      final current = resolveLatest();
+      final allAssignedIds = current.allFolders.map((f) => f.id).toList();
+      return FranceZoneDetailSheet(
+        stats: current,
+        availableFolders: widget.franceFolders,
+        scrollController: scrollCtrl,
+        onToggleFolder: (albumId) async {
+          await _toggleFranceFolderAssignment(zoneId, albumId);
+          if (sheetCtx.mounted) setSheetState(() {});
+        },
+        onOpenFolder: (albumId) {
+          Navigator.of(sheetCtx).pop();
+          if (widget.onOpenFranceFolder != null) {
+            widget.onOpenFranceFolder!(albumId);
+          } else {
+            widget.onOpenAlbum(albumId);
+          }
+        },
+        onOpenAllMedia: widget.onOpenFranceZoneMedia == null
+            ? null
+            : () {
+                Navigator.of(sheetCtx).pop();
+                widget.onOpenFranceZoneMedia!(
+                  '🇫🇷 ${current.zone.displayLabel}',
+                  allAssignedIds,
+                  current.zone,
+                );
+              },
+        onZoomToDepartments: current.zone.kind == FranceZoneKind.region
+            ? () {
+                Navigator.of(sheetCtx).pop();
+                setState(() {
+                  _selectedFranceRegionCode = current.zone.code;
+                  _currentZoom = 7.6;
+                });
+                if (!_showListMode) {
+                  _mapController.move(current.zone.center, 7.6);
+                }
+              }
+            : null,
+        onSelectDepartment: (dept) {
+          Navigator.of(sheetCtx).pop();
+          if (!_showListMode) {
+            setState(() {
+              _selectedFranceRegionCode = dept.zone.regionCode;
+              _currentZoom = 8.4;
+            });
+            _mapController.move(dept.zone.center, 8.4);
+          }
+          _openFranceZoneDetails(dept);
+        },
+        onClose: () => Navigator.of(sheetCtx).pop(),
+      );
+    }
+
+    if (isCompact) {
+      showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        backgroundColor: Colors.white,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+        ),
+        builder: (ctx) => DraggableScrollableSheet(
+          initialChildSize: 0.78,
+          minChildSize: 0.45,
+          maxChildSize: 0.94,
+          expand: false,
+          builder: (_, scrollCtrl) => StatefulBuilder(
+            builder: (sheetCtx, setSheetState) => buildSheet(sheetCtx, scrollCtrl, setSheetState),
+          ),
+        ),
+      );
+    } else {
+      showDialog<void>(
+        context: context,
+        builder: (ctx) => Dialog(
+          backgroundColor: Colors.white,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 540, maxHeight: 680),
+            child: StatefulBuilder(
+              builder: (sheetCtx, setSheetState) => buildSheet(sheetCtx, ScrollController(), setSheetState),
+            ),
+          ),
+        ),
+      );
+    }
   }
 
   Future<void> _loadJournalEntries() async {
@@ -430,6 +666,9 @@ class _WorldMapTabState extends State<WorldMapTab> {
     );
   }
 
+  Map<String, WonderUserState> get _effectiveWonderStates =>
+      widget.wonderStates ?? _wonderStates;
+
   Future<void> _loadWonderStates() async {
     final loaded = await WondersStorage.load();
     if (mounted) setState(() => _wonderStates = loaded);
@@ -437,16 +676,18 @@ class _WorldMapTabState extends State<WorldMapTab> {
 
   List<WonderEvaluation> _evaluateWonders() {
     final albumsById = {for (final a in widget.wonderAlbums) a.id: a};
+    final states = _effectiveWonderStates;
     return kWorldWonders.map((w) {
-      final userState = _wonderStates[w.id];
+      final userState = states[w.id];
+      final assignedPhotoIds = userState?.assignedPhotoIds ?? const <int>[];
+      final hasAssignedPhotos = assignedPhotoIds.isNotEmpty;
       String? linkedId = userState?.assignedAlbumId;
       String? linkedName = linkedId != null ? albumsById[linkedId]?.name : null;
 
-      // Auto-match album by keyword if none manually assigned
-      if (linkedId == null) {
+      // Auto-match album by whole-word keyword if none manually assigned and not explicitly unlinked
+      if (linkedId == null && !(userState?.albumUnlinked ?? false)) {
         for (final alb in widget.wonderAlbums) {
-          final low = alb.name.toLowerCase();
-          if (w.keywords.any((kw) => low.contains(kw))) {
+          if (wonderMatchesAlbumName(w, alb.name)) {
             linkedId = alb.id;
             linkedName = alb.name;
             break;
@@ -463,7 +704,12 @@ class _WorldMapTabState extends State<WorldMapTab> {
       bool visited = false;
       if (userState?.manualVisited == true) {
         visited = true;
-        source = userState?.assignedAlbumId != null ? 'Album' : 'Manuel';
+        source = userState?.assignedAlbumId != null
+            ? 'Album'
+            : (hasAssignedPhotos ? 'Photos' : 'Manuel');
+      } else if (hasAssignedPhotos && userState?.manualVisited != false) {
+        visited = true;
+        source = 'Photos';
       } else if (hasGpsMatch) {
         visited = true;
         source = 'GPS';
@@ -473,7 +719,11 @@ class _WorldMapTabState extends State<WorldMapTab> {
       }
 
       final photos = widget.onFetchWonderPhotos != null
-          ? widget.onFetchWonderPhotos!(linkedId != null ? [linkedId] : const [], w)
+          ? widget.onFetchWonderPhotos!(
+              linkedId != null ? [linkedId] : const [],
+              assignedPhotoIds,
+              w,
+            )
           : const <WonderPhotoPreview>[];
 
       return WonderEvaluation(
@@ -482,6 +732,7 @@ class _WorldMapTabState extends State<WorldMapTab> {
         validationSource: source,
         linkedAlbumId: linkedId,
         linkedAlbumName: linkedName,
+        assignedPhotoIds: assignedPhotoIds,
         photos: photos,
       );
     }).toList();
@@ -492,8 +743,10 @@ class _WorldMapTabState extends State<WorldMapTab> {
     final isCompact = MediaQuery.of(context).size.width < 700;
 
     void handleUpdate(WonderUserState nextState) {
-      setState(() => _wonderStates[eval.wonder.id] = nextState);
-      WondersStorage.save(_wonderStates).then((_) {
+      final updated = Map<String, WonderUserState>.from(_effectiveWonderStates);
+      updated[eval.wonder.id] = nextState;
+      setState(() => _wonderStates = updated);
+      WondersStorage.save(updated).then((_) {
         widget.onWonderStatesChanged?.call();
       });
     }
@@ -647,6 +900,32 @@ class _WorldMapTabState extends State<WorldMapTab> {
   }
 
   void _handleMapTapLatLng(LatLng point, Map<String, CountryVisitStats> visitedByIso) {
+    if (_isFranceMode) {
+      final evaluated = _evaluateFranceZones();
+      if (_isFranceDepartmentLevel) {
+        final orderedDepts = _selectedFranceRegionCode == null
+            ? evaluated.departments
+            : [
+                ...evaluated.departments.where((d) => d.zone.regionCode == _selectedFranceRegionCode),
+                ...evaluated.departments.where((d) => d.zone.regionCode != _selectedFranceRegionCode),
+              ];
+        for (final dept in orderedDepts) {
+          if (dept.zone.containsPoint(point.latitude, point.longitude)) {
+            _openFranceZoneDetails(dept);
+            return;
+          }
+        }
+      } else {
+        for (final reg in evaluated.regions) {
+          if (reg.zone.containsPoint(point.latitude, point.longitude)) {
+            _openFranceZoneDetails(reg);
+            return;
+          }
+        }
+      }
+      return;
+    }
+
     final shapes = _shapes;
     if (shapes == null) return;
 
@@ -739,6 +1018,12 @@ class _WorldMapTabState extends State<WorldMapTab> {
                     Navigator.of(ctx).pop();
                     widget.onDeleteCountry!(stats);
                   },
+            onExploreFranceRegions: stats.meta.iso3 == 'FRA'
+                ? () {
+                    Navigator.of(ctx).pop();
+                    _enterFranceMode();
+                  }
+                : null,
             onClose: () => Navigator.of(ctx).pop(),
           ),
         ),
@@ -788,6 +1073,12 @@ class _WorldMapTabState extends State<WorldMapTab> {
                       Navigator.of(ctx).pop();
                       widget.onDeleteCountry!(stats);
                     },
+              onExploreFranceRegions: stats.meta.iso3 == 'FRA'
+                  ? () {
+                      Navigator.of(ctx).pop();
+                      _enterFranceMode();
+                    }
+                  : null,
               onClose: () => Navigator.of(ctx).pop(),
             ),
           ),
@@ -927,6 +1218,7 @@ class _WorldMapTabState extends State<WorldMapTab> {
                 child: Row(
                   children: [
                     ('none', '🌍 Carte Pays'),
+                    ('france', '🇫🇷 France (Régions / Dépts)'),
                     ('all', '🏛️ Merveilles (14)'),
                     ('modern', '✨ Nouvelles (7)'),
                     ('ancient', '🏺 Antiques (7)'),
@@ -935,13 +1227,23 @@ class _WorldMapTabState extends State<WorldMapTab> {
                     final key = item.$1;
                     final label = item.$2;
                     final selected = _wonderFilter == key;
+                    final chipColor = key == 'france'
+                        ? const Color(0xFF0284C7)
+                        : (key == 'none' ? const Color(0xFFF97316) : const Color(0xFFD97706));
                     return Padding(
                       padding: const EdgeInsets.only(right: 6),
                       child: ChoiceChip(
                         label: Text(label),
                         selected: selected,
                         onSelected: (_) {
-                          setState(() => _wonderFilter = key);
+                          if (key == 'france') {
+                            _enterFranceMode();
+                            return;
+                          }
+                          setState(() {
+                            _wonderFilter = key;
+                            _selectedFranceRegionCode = null;
+                          });
                           if (key != 'none' && !_showListMode) {
                             _mapController.move(const LatLng(22.0, 12.0), 2.0);
                           }
@@ -952,11 +1254,9 @@ class _WorldMapTabState extends State<WorldMapTab> {
                           color: selected ? Colors.white : const Color(0xFF475569),
                         ),
                         backgroundColor: const Color(0xFFF6EFE2),
-                        selectedColor: key == 'none' ? const Color(0xFFF97316) : const Color(0xFFD97706),
+                        selectedColor: chipColor,
                         side: BorderSide(
-                          color: selected
-                              ? (key == 'none' ? const Color(0xFFF97316) : const Color(0xFFD97706))
-                              : const Color(0xFFEBDDC6),
+                          color: selected ? chipColor : const Color(0xFFEBDDC6),
                         ),
                         visualDensity: VisualDensity.compact,
                         padding: const EdgeInsets.symmetric(horizontal: 6),
@@ -970,9 +1270,11 @@ class _WorldMapTabState extends State<WorldMapTab> {
         ),
         Expanded(
           child: _showListMode
-              ? (_wonderFilter != 'none'
-                  ? _buildWondersListView(filteredWonders)
-                  : _buildCountryListView(widget.visitedCountries))
+              ? (_isFranceMode
+                  ? _buildFranceListView()
+                  : (_isWondersMode
+                      ? _buildWondersListView(filteredWonders)
+                      : _buildCountryListView(widget.visitedCountries)))
               : _buildInteractiveMap(
                   visitedByIso,
                   widget.visitedCountries,
@@ -1258,6 +1560,193 @@ class _WorldMapTabState extends State<WorldMapTab> {
     );
   }
 
+  Widget _buildFranceListView() {
+    if (_franceRegions == null || _franceDepartments == null) {
+      _loadFranceData();
+      return const Center(child: CircularProgressIndicator(color: Color(0xFF0EA5E9)));
+    }
+    final evaluated = _evaluateFranceZones();
+    final regions = List<FranceZoneStats>.from(evaluated.regions)
+      ..sort((a, b) {
+        if (a.hasContent != b.hasContent) return a.hasContent ? -1 : 1;
+        final c = b.totalMedia.compareTo(a.totalMedia);
+        return c != 0 ? c : a.zone.name.compareTo(b.zone.name);
+      });
+
+    return ListView.separated(
+      padding: const EdgeInsets.all(12),
+      itemCount: regions.length,
+      separatorBuilder: (_, __) => const SizedBox(height: 8),
+      itemBuilder: (_, idx) {
+        final reg = regions[idx];
+        final activeDepts = reg.childDepartments.where((d) => d.hasContent).length;
+        return Material(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(14),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(14),
+            onTap: () => _openFranceZoneDetails(reg),
+            child: Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: reg.hasContent ? const Color(0xFFF97316) : const Color(0xFFEBDDC6),
+                ),
+              ),
+              child: Row(
+                children: [
+                  CircleAvatar(
+                    radius: 20,
+                    backgroundColor: reg.hasContent
+                        ? const Color(0xFFF97316).withValues(alpha: 0.14)
+                        : const Color(0xFFF1F5F9),
+                    child: Icon(
+                      Icons.map_rounded,
+                      size: 20,
+                      color: reg.hasContent ? const Color(0xFFF97316) : const Color(0xFF64748B),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          reg.zone.name,
+                          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: Color(0xFF1E293B)),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          reg.hasContent
+                              ? '${reg.photoCount} photos · ${reg.videoCount} vidéos · ${reg.allFolders.length} dossier(s) · $activeDepts/${reg.childDepartments.length} dépt(s)'
+                              : '${reg.childDepartments.length} départements · Aucun dossier assigné',
+                          style: const TextStyle(fontSize: 11.5, color: Color(0xFF64748B)),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Icon(Icons.chevron_right_rounded, color: Color(0xFF94A3B8)),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  List<Polygon> _buildFrancePolygons(List<FranceZoneStats> zones, {required bool isDeptLevel}) {
+    final polys = <Polygon>[];
+    for (final stat in zones) {
+      final isDimmed = isDeptLevel &&
+          _selectedFranceRegionCode != null &&
+          stat.zone.regionCode != _selectedFranceRegionCode;
+      final fillColor = stat.hasContent
+          ? (isDeptLevel
+              ? const Color(0xFFF97316).withValues(alpha: isDimmed ? 0.12 : 0.42)
+              : const Color(0xFFF97316).withValues(alpha: 0.36))
+          : (isDeptLevel
+              ? const Color(0xFF0EA5E9).withValues(alpha: isDimmed ? 0.03 : 0.12)
+              : const Color(0xFF0EA5E9).withValues(alpha: 0.14));
+      final borderColor = stat.hasContent
+          ? const Color(0xFFEA580C).withValues(alpha: isDimmed ? 0.35 : 0.95)
+          : Colors.white.withValues(alpha: isDimmed ? 0.25 : 0.78);
+      final strokeWidth = stat.hasContent ? (isDeptLevel ? 1.8 : 2.2) : (isDeptLevel ? 0.9 : 1.3);
+
+      for (final pts in stat.zone.polygons) {
+        polys.add(
+          Polygon(
+            points: pts,
+            color: fillColor,
+            borderColor: borderColor,
+            borderStrokeWidth: strokeWidth,
+          ),
+        );
+      }
+    }
+    return polys;
+  }
+
+  List<Marker> _buildFranceMarkers(List<FranceZoneStats> zones, {required bool isDeptLevel}) {
+    final markers = <Marker>[];
+    for (final stat in zones) {
+      if (isDeptLevel &&
+          _selectedFranceRegionCode != null &&
+          stat.zone.regionCode != _selectedFranceRegionCode &&
+          !stat.hasContent) {
+        continue;
+      }
+      final z = stat.zone;
+      final hasContent = stat.hasContent;
+      if (isDeptLevel && !hasContent && _currentZoom < 7.6 && _selectedFranceRegionCode == null) {
+        continue;
+      }
+      markers.add(
+        Marker(
+          point: z.center,
+          width: isDeptLevel ? (hasContent ? 112 : 42) : 132,
+          height: isDeptLevel ? (hasContent ? 36 : 24) : (hasContent ? 42 : 28),
+          child: GestureDetector(
+            onTap: () => _openFranceZoneDetails(stat),
+            child: Center(
+              child: Container(
+                padding: EdgeInsets.symmetric(
+                  horizontal: isDeptLevel && !hasContent ? 5 : 7,
+                  vertical: 3,
+                ),
+                decoration: BoxDecoration(
+                  color: hasContent
+                      ? const Color(0xFFEA580C).withValues(alpha: 0.93)
+                      : Colors.white.withValues(alpha: 0.88),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: hasContent ? Colors.white : const Color(0xFFCBD5E1),
+                    width: hasContent ? 1.3 : 1.0,
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.18),
+                      blurRadius: 4,
+                      offset: const Offset(0, 1),
+                    ),
+                  ],
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      isDeptLevel
+                          ? (hasContent ? '${z.code} · ${z.name}' : z.code)
+                          : z.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: isDeptLevel ? 9.5 : 10,
+                        fontWeight: FontWeight.w800,
+                        color: hasContent ? Colors.white : const Color(0xFF1E293B),
+                      ),
+                    ),
+                    if (hasContent)
+                      Text(
+                        '${stat.photoCount}p · ${stat.videoCount}v',
+                        style: const TextStyle(
+                          fontSize: 8.5,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.white,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+    return markers;
+  }
+
   Widget _buildInteractiveMap(
     Map<String, CountryVisitStats> visitedByIso,
     List<CountryVisitStats> filteredCountries,
@@ -1270,20 +1759,54 @@ class _WorldMapTabState extends State<WorldMapTab> {
         child: CircularProgressIndicator(color: Color(0xFFF97316)),
       );
     }
+    if (_isFranceMode && (_franceRegions == null || _franceDepartments == null)) {
+      _loadFranceData();
+      return const Center(
+        child: CircularProgressIndicator(color: Color(0xFF0EA5E9)),
+      );
+    }
 
     final shapeByIso = {for (final s in shapes) s.iso3: s};
-    final visitedPolygons = _buildVisitedPolygons(shapes, visitedByIso, _highlightedIso);
-    final routeLines = (_showRoutes && (widget.geoPhotos.length >= 2 || _currentZoom >= 4.0))
+    final isFranceMode = _isFranceMode;
+    final isWondersMode = _isWondersMode;
+    final franceEvaluated = isFranceMode ? _evaluateFranceZones() : null;
+    final isFranceDeptLevel = _isFranceDepartmentLevel;
+    final activeFranceZones = franceEvaluated == null
+        ? const <FranceZoneStats>[]
+        : (isFranceDeptLevel
+            ? (_selectedFranceRegionCode == null
+                ? franceEvaluated.departments
+                : franceEvaluated.departments
+                    .where((d) => d.zone.regionCode == _selectedFranceRegionCode)
+                    .toList())
+            : franceEvaluated.regions);
+    final bottomFranceZones = List<FranceZoneStats>.from(activeFranceZones)
+      ..sort((a, b) {
+        if (a.hasContent != b.hasContent) return a.hasContent ? -1 : 1;
+        return a.zone.code.compareTo(b.zone.code);
+      });
+
+    final visitedPolygons = isFranceMode
+        ? _buildFrancePolygons(
+            isFranceDeptLevel ? franceEvaluated!.departments : franceEvaluated!.regions,
+            isDeptLevel: isFranceDeptLevel,
+          )
+        : _buildVisitedPolygons(shapes, visitedByIso, _highlightedIso);
+    final routeLines = (!isFranceMode && _showRoutes && (widget.geoPhotos.length >= 2 || _currentZoom >= 4.0))
         ? _buildRoutePolylines(
             visitedCountries: widget.visitedCountries,
             shapeByIso: shapeByIso,
             geoPhotos: widget.geoPhotos,
           )
         : const <Polyline>[];
-    final isWondersMode = _wonderFilter != 'none';
-    final markers = isWondersMode
-        ? _buildWonderMapMarkers(filteredWonders, _openWonderDetails)
-        : _buildPolarstepsMarkers(
+    final markers = isFranceMode
+        ? _buildFranceMarkers(
+            isFranceDeptLevel ? franceEvaluated!.departments : franceEvaluated!.regions,
+            isDeptLevel: isFranceDeptLevel,
+          )
+        : (isWondersMode
+            ? _buildWonderMapMarkers(filteredWonders, _openWonderDetails)
+            : _buildPolarstepsMarkers(
       visitedByIso: visitedByIso,
       shapeByIso: shapeByIso,
       geoPhotos: widget.geoPhotos,
@@ -1318,7 +1841,7 @@ class _WorldMapTabState extends State<WorldMapTab> {
           );
         }
       },
-    );
+    ));
 
     final tileUrl = _isSatellite
         ? 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
@@ -1398,8 +1921,18 @@ class _WorldMapTabState extends State<WorldMapTab> {
                       heroTag: 'map_reset_zoom',
                       backgroundColor: Colors.white.withValues(alpha: 0.95),
                       foregroundColor: const Color(0xFFF97316),
-                      tooltip: 'Réinitialiser la vue',
-                      onPressed: () => _focusContinent('Monde'),
+                      tooltip: isFranceMode ? 'Recentrer sur la France' : 'Réinitialiser la vue',
+                      onPressed: () {
+                        if (isFranceMode) {
+                          setState(() {
+                            _selectedFranceRegionCode = null;
+                            _currentZoom = 5.6;
+                          });
+                          _mapController.move(const LatLng(46.6, 2.5), 5.6);
+                        } else {
+                          _focusContinent('Monde');
+                        }
+                      },
                       child: const Icon(Icons.fit_screen_rounded, size: 18),
                     ),
                   ],
@@ -1408,54 +1941,152 @@ class _WorldMapTabState extends State<WorldMapTab> {
               Positioned(
                 left: 12,
                 top: 10,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.92),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: const Color(0xFFE2E8F0)),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.08),
-                        blurRadius: 8,
-                        offset: const Offset(0, 2),
-                      ),
-                    ],
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        width: 9,
-                        height: 9,
-                        decoration: const BoxDecoration(
-                          color: Color(0xFFF97316),
-                          shape: BoxShape.circle,
+                right: 60,
+                child: isFranceMode
+                    ? Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.95),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: const Color(0xFFE2E8F0)),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: Colors.black.withValues(alpha: 0.08),
+                                  blurRadius: 8,
+                                  offset: const Offset(0, 2),
+                                ),
+                              ],
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                InkWell(
+                                  borderRadius: BorderRadius.circular(8),
+                                  onTap: () {
+                                    setState(() {
+                                      _selectedFranceRegionCode = null;
+                                      _currentZoom = 5.6;
+                                    });
+                                    _mapController.move(const LatLng(46.6, 2.5), 5.6);
+                                  },
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                    decoration: BoxDecoration(
+                                      color: !isFranceDeptLevel ? const Color(0xFF0EA5E9) : Colors.transparent,
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: Text(
+                                      'Régions (13)',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w700,
+                                        color: !isFranceDeptLevel ? Colors.white : const Color(0xFF475569),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 4),
+                                InkWell(
+                                  borderRadius: BorderRadius.circular(8),
+                                  onTap: () {
+                                    final nextZoom = math.max(_currentZoom, 7.2);
+                                    setState(() => _currentZoom = nextZoom);
+                                    _mapController.move(_mapController.camera.center, nextZoom);
+                                  },
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                    decoration: BoxDecoration(
+                                      color: isFranceDeptLevel ? const Color(0xFFF97316) : Colors.transparent,
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: Text(
+                                      'Départements (96)',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w700,
+                                        color: isFranceDeptLevel ? Colors.white : const Color(0xFF475569),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          if (_selectedFranceRegionCode != null)
+                            Builder(
+                              builder: (_) {
+                                final reg = franceEvaluated?.regions
+                                    .where((r) => r.zone.code == _selectedFranceRegionCode)
+                                    .firstOrNull;
+                                return InputChip(
+                                  label: Text(
+                                    reg != null ? reg.zone.name : 'Région',
+                                    style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: Colors.white),
+                                  ),
+                                  backgroundColor: const Color(0xFF0284C7),
+                                  deleteIconColor: Colors.white,
+                                  onDeleted: () => setState(() => _selectedFranceRegionCode = null),
+                                  visualDensity: VisualDensity.compact,
+                                );
+                              },
+                            ),
+                        ],
+                      )
+                    : Align(
+                        alignment: Alignment.centerLeft,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.92),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: const Color(0xFFE2E8F0)),
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withValues(alpha: 0.08),
+                                blurRadius: 8,
+                                offset: const Offset(0, 2),
+                              ),
+                            ],
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                width: 9,
+                                height: 9,
+                                decoration: const BoxDecoration(
+                                  color: Color(0xFFF97316),
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                isWondersMode
+                                    ? 'Merveilles du Monde · Touchez une icône pour découvrir'
+                                    : (_currentZoom < 3.0
+                                        ? 'Vue Monde · Touchez un groupe pour zoomer'
+                                        : (_currentZoom >= 5.8 && widget.geoPhotos.isNotEmpty
+                                            ? 'Étapes GPS & Pays · Touchez un pin'
+                                            : 'Pays visités · Touchez une vignette')),
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: Color(0xFF334155),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
-                      const SizedBox(width: 6),
-                      Text(
-                        isWondersMode
-                            ? 'Merveilles du Monde · Touchez une icône pour découvrir'
-                            : (_currentZoom < 3.0
-                                ? 'Vue Monde · Touchez un groupe pour zoomer'
-                                : (_currentZoom >= 5.8 && widget.geoPhotos.isNotEmpty
-                                    ? 'Étapes GPS & Pays · Touchez un pin'
-                                    : 'Pays visités · Touchez une vignette')),
-                        style: const TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                          color: Color(0xFF334155),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
               ),
             ],
           ),
         ),
-        if (!isWondersMode) _buildYearSliderBar(),
+        if (!isWondersMode && !isFranceMode) _buildYearSliderBar(),
         Container(
           height: isCompact ? 62 : 66,
           padding: const EdgeInsets.symmetric(vertical: 8),
@@ -1463,7 +2094,63 @@ class _WorldMapTabState extends State<WorldMapTab> {
             color: Color(0xFFFFF7E8),
             border: Border(top: BorderSide(color: Color(0xFFF1E6D2))),
           ),
-          child: isWondersMode
+          child: isFranceMode
+              ? ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  itemCount: bottomFranceZones.length,
+                  separatorBuilder: (_, __) => const SizedBox(width: 8),
+                  itemBuilder: (_, idx) {
+                    final stat = bottomFranceZones[idx];
+                    final z = stat.zone;
+                    return InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: () {
+                        final targetZoom = isFranceDeptLevel ? math.max(_currentZoom, 8.2) : 6.4;
+                        _mapController.move(z.center, targetZoom);
+                        _openFranceZoneDetails(stat);
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                        decoration: BoxDecoration(
+                          color: stat.hasContent
+                              ? const Color(0xFFF97316).withValues(alpha: 0.14)
+                              : const Color(0xFFF6EFE2).withValues(alpha: 0.85),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: stat.hasContent
+                                ? const Color(0xFFF97316)
+                                : const Color(0xFFCBD5E1),
+                          ),
+                        ),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              z.displayLabel,
+                              style: const TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                                color: Color(0xFF1E293B),
+                              ),
+                            ),
+                            Text(
+                              stat.hasContent
+                                  ? '${stat.photoCount}p · ${stat.videoCount}v · ${stat.allFolders.length} doss.'
+                                  : (isFranceDeptLevel ? 'Département' : '${stat.childDepartments.length} dépts'),
+                              style: TextStyle(
+                                fontSize: 10,
+                                color: stat.hasContent ? const Color(0xFFEA580C) : const Color(0xFF64748B),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                )
+              : isWondersMode
               ? ListView.separated(
                   scrollDirection: Axis.horizontal,
                   padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -1595,6 +2282,7 @@ class _CountryDetailSheet extends StatefulWidget {
   final void Function(String albumId) onOpenAlbum;
   final VoidCallback onOpenCountryMedia;
   final VoidCallback? onDeleteCountry;
+  final VoidCallback? onExploreFranceRegions;
   final VoidCallback onClose;
 
   const _CountryDetailSheet({
@@ -1605,6 +2293,7 @@ class _CountryDetailSheet extends StatefulWidget {
     required this.onOpenAlbum,
     required this.onOpenCountryMedia,
     this.onDeleteCountry,
+    this.onExploreFranceRegions,
     required this.onClose,
   });
 
@@ -1704,6 +2393,23 @@ class _CountryDetailSheetState extends State<_CountryDetailSheet> {
             controller: widget.scrollController,
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
             children: [
+              if (widget.onExploreFranceRegions != null) ...[
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: const Color(0xFF0284C7),
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                  onPressed: widget.onExploreFranceRegions,
+                  icon: const Icon(Icons.zoom_in_map_rounded, size: 18),
+                  label: const Text(
+                    'Explorer la France par Régions & Départements',
+                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
               // Slideshow ("mode diapo" with prev/next arrows from Thématique / Pays)
               if (currentSlide != null && (currentSlide.largePreviewUrl ?? currentSlide.thumbnailUrl) != null) ...[
                 Row(

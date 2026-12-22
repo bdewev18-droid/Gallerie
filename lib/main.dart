@@ -15,6 +15,7 @@ import 'services/upload_queue_service.dart';
 import 'services/xmp_sidecar_service.dart';
 import 'widgets/album_hero_banner.dart';
 import 'widgets/compare_photos_screen.dart';
+import 'widgets/france_map.dart';
 import 'widgets/notifications_sheet.dart';
 import 'widgets/recent_albums_feed.dart';
 import 'widgets/share_dialog.dart';
@@ -24,8 +25,8 @@ import 'widgets/viewer_management_screen.dart';
 import 'widgets/world_map_tab.dart';
 import 'widgets/world_wonders.dart';
 
-const int appBuildNumber = 37;
-const String appVersionLabel = "1.0.36";
+const int appBuildNumber = 38;
+const String appVersionLabel = "1.0.37";
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -422,6 +423,61 @@ class _HomeScreenState extends State<HomeScreen> {
     final loaded = await WondersStorage.load();
     if (!mounted) return;
     setState(() => _wonderStates = loaded);
+  }
+
+  List<WorldWonder> _getAssignedWondersForPhoto(int photoId) {
+    return kWorldWonders
+        .where((w) => _wonderStates[w.id]?.assignedPhotoIds.contains(photoId) ?? false)
+        .toList(growable: false);
+  }
+
+  Future<void> _promptAssignPhotoToWonder(BuildContext ctx, PhotoItem photo) async {
+    final pickedWonderId = await showAssignWonderDialog(
+      ctx,
+      photoId: photo.id,
+      wonderStates: _wonderStates,
+      photoTitle: photo.filename,
+    );
+    if (pickedWonderId == null) return;
+
+    final wonder = kWorldWonders.firstWhere((w) => w.id == pickedWonderId);
+    final prev = _wonderStates[pickedWonderId] ?? const WonderUserState();
+    final nextIds = List<int>.from(prev.assignedPhotoIds);
+    final bool added;
+    if (nextIds.contains(photo.id)) {
+      nextIds.remove(photo.id);
+      added = false;
+    } else {
+      nextIds.insert(0, photo.id);
+      added = true;
+    }
+
+    final nextStates = Map<String, WonderUserState>.from(_wonderStates);
+    nextStates[pickedWonderId] = prev.copyWith(
+      manualVisited: added ? true : prev.manualVisited,
+      assignedPhotoIds: nextIds,
+    );
+
+    if (mounted) {
+      setState(() => _wonderStates = nextStates);
+    } else {
+      _wonderStates = nextStates;
+    }
+    await WondersStorage.save(nextStates);
+
+    if (ctx.mounted) {
+      ScaffoldMessenger.of(ctx).showSnackBar(
+        SnackBar(
+          backgroundColor: const Color(0xFF0F172A),
+          content: Text(
+            added
+                ? '🏛️ Photo ajoutée au carrousel de ${wonder.name}'
+                : 'Photo retirée du carrousel de ${wonder.name}',
+            style: const TextStyle(color: Colors.white),
+          ),
+        ),
+      );
+    }
   }
 
   Future<void> _checkLaunchUpdate() async {
@@ -1558,6 +1614,8 @@ class _HomeScreenState extends State<HomeScreen> {
           onToggleLike: _handleTogglePhotoLike,
           onUpdateRating: viewerMode ? null : _handleUpdatePhotoRating,
           onSharePhoto: viewerMode ? null : _openShareDialogForPhoto,
+          getAssignedWondersForPhoto: viewerMode ? null : _getAssignedWondersForPhoto,
+          onAssignWonder: viewerMode ? null : _promptAssignPhotoToWonder,
         ),
       ),
     );
@@ -1886,6 +1944,91 @@ class _HomeScreenState extends State<HomeScreen> {
             return res;
           },
           onAddViaLink: () => _showAddPhotoDialog(defaultAlbumId: _kCollabTripAlbumId),
+          initialOrderConfig: _albumOrderById[_kCollabTripAlbumId],
+          onSaveTripOrder: (cfg) => _handleSaveAlbumOrder(_kCollabTripAlbumId, cfg),
+          destinationFolders: _nodesById.values.where((n) => n.isFolder).toList()
+            ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase())),
+          onArchiveAndFinishTrip: (albumName, parentFolderId) async {
+            final newAlbumId = 'trip_${DateTime.now().millisecondsSinceEpoch}';
+            final tripPhotos = _allPhotos.where((p) => p.albums.contains(_kCollabTripAlbumId)).toList();
+            final newNode = AlbumNode(
+              id: newAlbumId,
+              name: albumName,
+              parentId: parentFolderId,
+              isFolder: false,
+              directCount: tripPhotos.length,
+              totalCount: tripPhotos.length,
+              createdByName: _auth.isSignedIn ? _auth.shortLabel : null,
+            );
+            final existingOrder = _albumOrderById[_kCollabTripAlbumId];
+
+            setState(() {
+              _nodesById[newAlbumId] = newNode;
+              if (trip.countryIso.isNotEmpty) {
+                _albumCountryIsoById[newAlbumId] = trip.countryIso;
+              }
+              if (existingOrder != null) {
+                _albumOrderById[newAlbumId] = existingOrder;
+              }
+              for (final p in tripPhotos) {
+                p.albums.remove(_kCollabTripAlbumId);
+                if (!p.albums.contains(newAlbumId)) {
+                  p.albums.add(newAlbumId);
+                }
+              }
+              _activeTrip = null;
+              _recalculateAlbumCounts();
+            });
+
+            await CloudSyncService.createCustomAlbum(
+              id: newAlbumId,
+              name: albumName,
+              parentId: parentFolderId,
+              isFolder: false,
+            );
+            if (trip.countryIso.isNotEmpty) {
+              await CloudSyncService.createCustomAlbum(
+                id: '__country__$newAlbumId',
+                name: trip.countryIso,
+                parentId: _kCountryMetaParentId,
+                isFolder: false,
+              );
+            }
+            for (final p in tripPhotos) {
+              final existing = _overridesByPhotoId[p.id];
+              final added = <String>{...(existing?.addedAlbums ?? []), newAlbumId}..remove(_kCollabTripAlbumId);
+              final removed = <String>{...(existing?.removedAlbums ?? []), _kCollabTripAlbumId}..remove(newAlbumId);
+              final rec = PhotoOverrideRecord(
+                photoId: p.id,
+                addedAlbums: added.toList(),
+                removedAlbums: removed.toList(),
+                isDeleted: existing?.isDeleted ?? false,
+              );
+              _overridesByPhotoId[p.id] = rec;
+              await CloudSyncService.savePhotoOverride(rec);
+            }
+            if (existingOrder != null) {
+              await _handleSaveAlbumOrder(newAlbumId, existingOrder);
+            }
+            await CloudSyncService.createCustomAlbum(
+              id: _kActiveTripNodeId,
+              name: '',
+              parentId: _kTripMetaParentId,
+              isFolder: false,
+              isDeleted: true,
+            );
+            if (!mounted) return;
+            final parentLabel = parentFolderId != null ? (_nodesById[parentFolderId]?.name ?? 'Dossier') : 'Racine';
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                backgroundColor: const Color(0xFF0F172A),
+                content: Text(
+                  '✅ Voyage terminé et archivé dans "$albumName" ($parentLabel) · ${tripPhotos.length} média(s)',
+                  style: const TextStyle(color: Colors.white),
+                ),
+              ),
+            );
+          },
           onTerminateTrip: () async {
             setState(() {
               _activeTrip = null;
@@ -1924,6 +2067,8 @@ class _HomeScreenState extends State<HomeScreen> {
                   onToggleLike: _handleTogglePhotoLike,
                   onUpdateRating: _handleUpdatePhotoRating,
                   onSharePhoto: _openShareDialogForPhoto,
+                  getAssignedWondersForPhoto: _getAssignedWondersForPhoto,
+                  onAssignWonder: _promptAssignPhotoToWonder,
                 ),
               ),
             );
@@ -3747,6 +3892,74 @@ class _HomeScreenState extends State<HomeScreen> {
         .toList()
       ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
 
+    String buildFolderPath(AlbumNode node) {
+      final parts = <String>[];
+      var parentId = node.parentId;
+      int guard = 0;
+      while (parentId != null && guard < 6) {
+        final parent = _nodesById[parentId];
+        if (parent == null) break;
+        parts.add(parent.name);
+        parentId = parent.parentId;
+        guard++;
+      }
+      return parts.reversed.join(' › ');
+    }
+
+    bool isFrenchNode(AlbumNode node) {
+      final effIso = _getEffectiveCountryIsoForNode(node.id);
+      if (effIso == 'FRA') return true;
+      AlbumNode? cur = node;
+      int guard = 0;
+      while (cur != null && guard < 8) {
+        if (matchCountryMeta(cur.name)?.iso3 == 'FRA') return true;
+        cur = cur.parentId != null ? _nodesById[cur.parentId] : null;
+        guard++;
+      }
+      return false;
+    }
+
+    final franceFolders = _nodesById.values
+        .where((n) => n.id != _kYearsRootId && n.id != _kPaysFolderId)
+        .where((n) => n.totalCount > 0 || n.totalVideoCount > 0)
+        .map(
+          (n) => FranceFolderOption(
+            id: n.id,
+            name: n.name,
+            pathLabel: buildFolderPath(n),
+            isFrench: isFrenchNode(n),
+            isFolder: n.isFolder,
+            photoCount: (n.totalCount - n.totalVideoCount).clamp(0, n.totalCount),
+            videoCount: n.totalVideoCount,
+          ),
+        )
+        .toList()
+      ..sort((a, b) {
+        if (a.isFrench != b.isFrench) return a.isFrench ? -1 : 1;
+        return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+      });
+
+    final franceGeoPool = _allPhotos
+        .where(
+          (m) =>
+              m.latitude != null &&
+              m.longitude != null &&
+              m.latitude! >= 41.0 &&
+              m.latitude! <= 51.5 &&
+              m.longitude! >= -5.5 &&
+              m.longitude! <= 10.0,
+        )
+        .toList(growable: false);
+
+    Set<String> expandAlbumIds(List<String> albumIds) {
+      return albumIds
+          .expand((id) {
+            final node = _nodesById[id];
+            return node != null && node.isFolder ? _getAllDescendantAlbumIds(id) : {id};
+          })
+          .toSet();
+    }
+
     return WorldMapTab(
       visitedCountries: visited,
       geoPhotos: geoPhotos,
@@ -3754,7 +3967,8 @@ class _HomeScreenState extends State<HomeScreen> {
       selectedYear: _mapFilterYear,
       onYearChanged: (y) => setState(() => _mapFilterYear = y),
       wonderAlbums: wonderAlbums,
-      onFetchWonderPhotos: (albumIds, wonder) {
+      wonderStates: _wonderStates,
+      onFetchWonderPhotos: (albumIds, assignedPhotoIds, wonder) {
         final expandedIds = albumIds
             .expand((id) {
               final node = _nodesById[id];
@@ -3762,12 +3976,34 @@ class _HomeScreenState extends State<HomeScreen> {
             })
             .toSet();
         final matched = <WonderPhotoPreview>[];
+        final seenIds = <int>{};
+
+        if (assignedPhotoIds.isNotEmpty) {
+          final allById = {for (final m in _allPhotos) m.id: m};
+          for (final pid in assignedPhotoIds) {
+            final m = allById[pid];
+            if (m != null && seenIds.add(m.id)) {
+              matched.add(
+                WonderPhotoPreview(
+                  id: m.id,
+                  filename: m.filename,
+                  thumbnailUrl: m.thumbnailUrl,
+                  largePreviewUrl: m.largePreviewUrl,
+                  captureDate: m.captureDate,
+                ),
+              );
+            }
+          }
+        }
+
         for (final m in basePool) {
+          if (seenIds.contains(m.id)) continue;
           final inAlbum = expandedIds.isNotEmpty && m.albums.any((a) => expandedIds.contains(a));
           final nearGps = m.latitude != null &&
               m.longitude != null &&
               haversineKm(m.latitude!, m.longitude!, wonder.lat, wonder.lon) <= 25.0;
           if (inAlbum || nearGps) {
+            seenIds.add(m.id);
             matched.add(
               WonderPhotoPreview(
                 id: m.id,
@@ -3788,6 +4024,129 @@ class _HomeScreenState extends State<HomeScreen> {
       onAddCountryFolder: () => _showCreateAlbumDialog(defaultParentId: _kPaysFolderId),
       onDeleteCountry: _confirmDeleteCountryFromMap,
       onWonderStatesChanged: _loadWonderStates,
+      franceFolders: franceFolders,
+      onResolveFranceZoneCounts: (albumIds, zone) {
+        final expanded = expandAlbumIds(albumIds);
+        final seenIds = <int>{};
+        int pCount = 0;
+        int vCount = 0;
+        int gpsCount = 0;
+
+        if (expanded.isNotEmpty) {
+          for (final m in _allPhotos) {
+            if (m.albums.any((a) => expanded.contains(a)) && seenIds.add(m.id)) {
+              if (m.isVideo) {
+                vCount++;
+              } else {
+                pCount++;
+              }
+            }
+          }
+        }
+
+        for (final m in franceGeoPool) {
+          if (zone.containsPoint(m.latitude!, m.longitude!)) {
+            gpsCount++;
+            if (seenIds.add(m.id)) {
+              if (m.isVideo) {
+                vCount++;
+              } else {
+                pCount++;
+              }
+            }
+          }
+        }
+
+        return FranceZoneMediaCounts(
+          photoCount: pCount,
+          videoCount: vCount,
+          gpsCount: gpsCount,
+        );
+      },
+      onOpenFranceZoneMedia: (title, albumIds, zone) {
+        final expanded = expandAlbumIds(albumIds);
+        final seenIds = <int>{};
+        final zoneMedia = <PhotoItem>[];
+
+        if (expanded.isNotEmpty) {
+          for (final m in _allPhotos) {
+            if (m.albums.any((a) => expanded.contains(a)) && seenIds.add(m.id)) {
+              zoneMedia.add(m);
+            }
+          }
+        }
+        for (final m in franceGeoPool) {
+          if (zone.containsPoint(m.latitude!, m.longitude!) && seenIds.add(m.id)) {
+            zoneMedia.add(m);
+          }
+        }
+
+        Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => PhotoGridScreen(
+              title: title,
+              photos: zoneMedia,
+              nodesById: _nodesById,
+              gdriveUrl: _gdriveUrl,
+              likesByPhotoId: _likesByPhotoId,
+              ratingsByPhotoId: _ratingsByPhotoId,
+              currentUserEmail: _auth.email,
+              onToggleLike: _handleTogglePhotoLike,
+              onUpdateRating: _handleUpdatePhotoRating,
+              onAssignAlbum: _handleAssignAlbumToPhoto,
+              onDeletePhoto: _handleDeletePhoto,
+              onBulkAssignAlbum: _handleBulkAssignAlbumToPhotos,
+              onBulkDeletePhotos: _handleBulkDeletePhotos,
+              onSharePhoto: _openShareDialogForPhoto,
+              getAssignedWondersForPhoto: _getAssignedWondersForPhoto,
+              onAssignWonder: _promptAssignPhotoToWonder,
+            ),
+          ),
+        );
+      },
+      onOpenFranceFolder: (albumId) {
+        final node = _nodesById[albumId];
+        if (node == null) return;
+        final targetIds = node.isFolder ? _getAllDescendantAlbumIds(node.id) : {node.id};
+        final folderMedia = _allPhotos.where((p) => p.albums.any((a) => targetIds.contains(a))).toList();
+        final cover = _getCoverPhotoForNode(node, isVideoMode: false) ?? _getCoverPhotoForNode(node, isVideoMode: true);
+        Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => PhotoGridScreen(
+              title: node.name,
+              albumId: node.id,
+              photos: folderMedia,
+              nodesById: _nodesById,
+              gdriveUrl: _gdriveUrl,
+              coverImageUrl: cover?.largePreviewUrl ?? cover?.thumbnailUrl,
+              heroBadges: _buildHeroBadgesForNode(node),
+              initialOrderConfig: _albumOrderById[node.id],
+              onSaveAlbumOrder: (cfg) => _handleSaveAlbumOrder(node.id, cfg),
+              likesByPhotoId: _likesByPhotoId,
+              ratingsByPhotoId: _ratingsByPhotoId,
+              currentUserEmail: _auth.email,
+              onToggleLike: _handleTogglePhotoLike,
+              onUpdateRating: _handleUpdatePhotoRating,
+              onAssignAlbum: _handleAssignAlbumToPhoto,
+              onDeletePhoto: _handleDeletePhoto,
+              onBulkAssignAlbum: _handleBulkAssignAlbumToPhotos,
+              onBulkDeletePhotos: _handleBulkDeletePhotos,
+              onSetAlbumCover: (photo) => _handleSetAlbumCover(photo, preferredAlbumId: node.id),
+              onUploadToAlbum: ({onProgress, onItemUploaded}) => _pickAndUploadFilesToAlbum(
+                node,
+                onProgress: onProgress,
+                onItemUploaded: onItemUploaded,
+              ),
+              onShareAlbum: () => _openShareDialogForAlbum(node),
+              onSharePhoto: _openShareDialogForPhoto,
+              getAssignedWondersForPhoto: _getAssignedWondersForPhoto,
+              onAssignWonder: _promptAssignPhotoToWonder,
+            ),
+          ),
+        );
+      },
       onOpenAlbum: (albumId) {
         final node = _nodesById[albumId];
         if (node != null) {
@@ -3829,6 +4188,8 @@ class _HomeScreenState extends State<HomeScreen> {
               onDeletePhoto: _handleDeletePhoto,
               onBulkAssignAlbum: _handleBulkAssignAlbumToPhotos,
               onBulkDeletePhotos: _handleBulkDeletePhotos,
+              getAssignedWondersForPhoto: _getAssignedWondersForPhoto,
+              onAssignWonder: _promptAssignPhotoToWonder,
             ),
           ),
         );
@@ -3903,6 +4264,8 @@ class _HomeScreenState extends State<HomeScreen> {
       onDeletePhoto: _handleDeletePhoto,
       onBulkAssignAlbum: _handleBulkAssignAlbumToPhotos,
       onBulkDeletePhotos: _handleBulkDeletePhotos,
+      getAssignedWondersForPhoto: _getAssignedWondersForPhoto,
+      onAssignWonder: _promptAssignPhotoToWonder,
     );
   }
 
@@ -4426,6 +4789,8 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           onShareAlbum: () => _openShareDialogForAlbum(node),
           onSharePhoto: _openShareDialogForPhoto,
+          getAssignedWondersForPhoto: _getAssignedWondersForPhoto,
+          onAssignWonder: _promptAssignPhotoToWonder,
         ),
       ),
     );
@@ -4764,7 +5129,7 @@ class _HomeScreenState extends State<HomeScreen> {
             if (paysChildren.isNotEmpty)
               '• Le dossier "${paysChildren.map((c) => c.name).join('", "')}" sera supprimé de "02 - Pays".',
             if (assignedAlbumIds.isNotEmpty)
-              '• Le lien vers ce pays sera retiré de ${assignedAlbumIds.length} album(s).',
+              '• Le lien vers ce pays sera retiré de ${assignedAlbumIds.length} album(s) : ${assignedAlbumIds.map((id) => '"${_nodesById[id]?.name ?? id}"').join(', ')}.',
             'Les photos restent conservées dans la Galerie.',
           ].join('\n'),
           style: const TextStyle(fontSize: 12.5, color: Color(0xFF475569)),
@@ -5052,6 +5417,8 @@ class _HomeScreenState extends State<HomeScreen> {
                 onUpdateRating: _handleUpdatePhotoRating,
                 onAssignAlbum: _handleAssignAlbumToPhoto,
                 onDeletePhoto: _handleDeletePhoto,
+                getAssignedWondersForPhoto: _getAssignedWondersForPhoto,
+                onAssignWonder: _promptAssignPhotoToWonder,
               ),
             ),
           ),
@@ -5838,6 +6205,8 @@ class PhotoGridScreen extends StatefulWidget {
   })? onUploadToAlbum;
   final VoidCallback? onShareAlbum;
   final void Function(PhotoItem photo)? onSharePhoto;
+  final List<WorldWonder> Function(int photoId)? getAssignedWondersForPhoto;
+  final Future<void> Function(BuildContext context, PhotoItem photo)? onAssignWonder;
 
   const PhotoGridScreen({
     super.key,
@@ -5863,6 +6232,8 @@ class PhotoGridScreen extends StatefulWidget {
     this.onUploadToAlbum,
     this.onShareAlbum,
     this.onSharePhoto,
+    this.getAssignedWondersForPhoto,
+    this.onAssignWonder,
   });
 
   @override
@@ -6147,6 +6518,8 @@ class _PhotoGridScreenState extends State<PhotoGridScreen> {
                       }
                     },
               onSharePhoto: widget.onSharePhoto,
+              getAssignedWondersForPhoto: widget.getAssignedWondersForPhoto,
+              onAssignWonder: widget.onAssignWonder,
             ),
           ),
         ],
@@ -6174,6 +6547,8 @@ class PhotoGridBody extends StatefulWidget {
   final Future<void> Function(List<PhotoItem> photos)? onBulkDeletePhotos;
   final Future<void> Function(PhotoItem photo)? onSetAlbumCover;
   final void Function(PhotoItem photo)? onSharePhoto;
+  final List<WorldWonder> Function(int photoId)? getAssignedWondersForPhoto;
+  final Future<void> Function(BuildContext context, PhotoItem photo)? onAssignWonder;
 
   const PhotoGridBody({
     super.key,
@@ -6195,6 +6570,8 @@ class PhotoGridBody extends StatefulWidget {
     this.onBulkDeletePhotos,
     this.onSetAlbumCover,
     this.onSharePhoto,
+    this.getAssignedWondersForPhoto,
+    this.onAssignWonder,
   });
 
   @override
@@ -7210,6 +7587,8 @@ class _PhotoGridBodyState extends State<PhotoGridBody> {
           onToggleLike: widget.onToggleLike,
           onUpdateRating: widget.onUpdateRating,
           onSharePhoto: widget.onSharePhoto,
+          getAssignedWondersForPhoto: widget.getAssignedWondersForPhoto,
+          onAssignWonder: widget.onAssignWonder,
         ),
       ),
     );
@@ -7583,6 +7962,41 @@ class _PhotoGridBodyState extends State<PhotoGridBody> {
                     ),
                     const SizedBox(height: 10),
                   ],
+                  if (widget.onAssignWonder != null && !photo.isVideo) ...[
+                    Builder(
+                      builder: (_) {
+                        final wonders = widget.getAssignedWondersForPhoto?.call(photo.id) ?? const <WorldWonder>[];
+                        final label = wonders.isEmpty
+                            ? 'Assigner à une merveille du monde'
+                            : '🏛️ ${wonders.map((w) => w.name).join(', ')}';
+                        return OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: wonders.isEmpty ? const Color(0xFFD97706) : const Color(0xFF059669),
+                            backgroundColor: wonders.isEmpty
+                                ? Colors.transparent
+                                : const Color(0xFF10B981).withValues(alpha: 0.08),
+                            side: BorderSide(
+                              color: wonders.isEmpty ? const Color(0xFFF59E0B) : const Color(0xFF10B981),
+                            ),
+                            padding: const EdgeInsets.symmetric(vertical: 11),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          ),
+                          icon: const Icon(Icons.account_balance_rounded, size: 17),
+                          label: Text(
+                            label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                          ),
+                          onPressed: () async {
+                            Navigator.of(dialogCtx).pop();
+                            await widget.onAssignWonder!(context, photo);
+                          },
+                        );
+                      },
+                    ),
+                    const SizedBox(height: 10),
+                  ],
                   Row(
                     children: [
                       if (!photo.isVideo && photo.largePreviewUrl != null) ...[
@@ -7914,6 +8328,41 @@ class _PhotoGridBodyState extends State<PhotoGridBody> {
                     onPressed: () async {
                       Navigator.of(context).pop();
                       await widget.onSetAlbumCover!(photo);
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                if (widget.onAssignWonder != null && !photo.isVideo) ...[
+                  Builder(
+                    builder: (_) {
+                      final wonders = widget.getAssignedWondersForPhoto?.call(photo.id) ?? const <WorldWonder>[];
+                      final label = wonders.isEmpty
+                          ? 'Assigner à une merveille du monde'
+                          : '🏛️ ${wonders.map((w) => w.name).join(', ')}';
+                      return OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: wonders.isEmpty ? const Color(0xFFD97706) : const Color(0xFF059669),
+                          backgroundColor: wonders.isEmpty
+                              ? Colors.transparent
+                              : const Color(0xFF10B981).withValues(alpha: 0.08),
+                          side: BorderSide(
+                            color: wonders.isEmpty ? const Color(0xFFF59E0B) : const Color(0xFF10B981),
+                          ),
+                          padding: const EdgeInsets.symmetric(vertical: 11),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        ),
+                        icon: const Icon(Icons.account_balance_rounded, size: 17),
+                        label: Text(
+                          label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                        ),
+                        onPressed: () async {
+                          await widget.onAssignWonder!(this.context, photo);
+                          if (sheetCtx.mounted) setSheetState(() {});
+                        },
+                      );
                     },
                   ),
                   const SizedBox(height: 8),
@@ -8353,6 +8802,8 @@ class PhotoSearchScreen extends StatefulWidget {
   final Future<void> Function(PhotoItem photo, int rating, PhotoFlagStatus status)? onUpdateRating;
   final Future<void> Function(PhotoItem photo, String albumId)? onAssignAlbum;
   final Future<void> Function(PhotoItem photo)? onDeletePhoto;
+  final List<WorldWonder> Function(int photoId)? getAssignedWondersForPhoto;
+  final Future<void> Function(BuildContext context, PhotoItem photo)? onAssignWonder;
 
   const PhotoSearchScreen({
     super.key,
@@ -8366,6 +8817,8 @@ class PhotoSearchScreen extends StatefulWidget {
     this.onUpdateRating,
     this.onAssignAlbum,
     this.onDeletePhoto,
+    this.getAssignedWondersForPhoto,
+    this.onAssignWonder,
   });
 
   @override
@@ -8439,6 +8892,8 @@ class _PhotoSearchScreenState extends State<PhotoSearchScreen> {
                   onUpdateRating: widget.onUpdateRating,
                   onAssignAlbum: widget.onAssignAlbum,
                   onDeletePhoto: widget.onDeletePhoto,
+                  getAssignedWondersForPhoto: widget.getAssignedWondersForPhoto,
+                  onAssignWonder: widget.onAssignWonder,
                 ),
         ),
       ],
@@ -8456,6 +8911,8 @@ class _FullScreenPhotoViewer extends StatefulWidget {
   final Future<void> Function(PhotoItem photo)? onToggleLike;
   final Future<void> Function(PhotoItem photo, int rating, PhotoFlagStatus status)? onUpdateRating;
   final void Function(PhotoItem photo)? onSharePhoto;
+  final List<WorldWonder> Function(int photoId)? getAssignedWondersForPhoto;
+  final Future<void> Function(BuildContext context, PhotoItem photo)? onAssignWonder;
 
   const _FullScreenPhotoViewer({
     required this.photos,
@@ -8468,6 +8925,8 @@ class _FullScreenPhotoViewer extends StatefulWidget {
     this.onToggleLike,
     this.onUpdateRating,
     this.onSharePhoto,
+    this.getAssignedWondersForPhoto,
+    this.onAssignWonder,
   });
 
   @override
@@ -8625,6 +9084,44 @@ Future<bool> _promptAndLaunchCompare({
   );
 }
 
+DateTime? _parsePhotoCaptureDate(PhotoItem p) {
+  DateTime? parseRaw(String raw) {
+    final s = raw.trim();
+    if (s.isEmpty) return null;
+    final normalized = s.replaceFirstMapped(
+      RegExp(r'^(\d{4}):(\d{2}):(\d{2})'),
+      (m) => '${m[1]}-${m[2]}-${m[3]}',
+    );
+    return DateTime.tryParse(normalized);
+  }
+
+  final fromCapture = parseRaw(p.captureDate);
+  final fromFilename = parseCaptureDateFromFilename(p.filename);
+  if (fromCapture != null) {
+    // Old uploads saved DateTime.now().toIso8601String() (with sub-second precision);
+    // if the filename itself carries an explicit capture timestamp, prefer it.
+    final looksLikeUploadNow = fromCapture.millisecond != 0 || fromCapture.microsecond != 0;
+    if (looksLikeUploadNow && fromFilename != null) {
+      return fromFilename;
+    }
+    return fromCapture;
+  }
+  if (fromFilename != null) return fromFilename;
+  return parseRaw(p.dateFolder);
+}
+
+String? _formatPhotoCaptureLabel(PhotoItem p) {
+  final dt = _parsePhotoCaptureDate(p);
+  if (dt == null) return null;
+  final dd = dt.day.toString().padLeft(2, '0');
+  final mm = dt.month.toString().padLeft(2, '0');
+  final hasTime = dt.hour != 0 || dt.minute != 0 || dt.second != 0;
+  if (!hasTime) return '$dd/$mm/${dt.year}';
+  final hh = dt.hour.toString().padLeft(2, '0');
+  final min = dt.minute.toString().padLeft(2, '0');
+  return '$dd/$mm/${dt.year} · $hh:$min';
+}
+
 class _FullScreenPhotoViewerState extends State<_FullScreenPhotoViewer> {
   late final PageController _pageController;
   late int _currentIndex;
@@ -8756,9 +9253,17 @@ class _FullScreenPhotoViewerState extends State<_FullScreenPhotoViewer> {
                                   fontWeight: FontWeight.w700,
                                 ),
                               ),
-                              Text(
-                                '${_currentIndex + 1} / ${widget.photos.length}',
-                                style: const TextStyle(fontSize: 11, color: Colors.white70),
+                              Builder(
+                                builder: (_) {
+                                  final dateLabel = _formatPhotoCaptureLabel(currentPhoto);
+                                  final counter = '${_currentIndex + 1} / ${widget.photos.length}';
+                                  return Text(
+                                    dateLabel != null ? '$counter · 📅 $dateLabel' : counter,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontSize: 11, color: Colors.white70),
+                                  );
+                                },
                               ),
                             ],
                           ),
@@ -8791,6 +9296,29 @@ class _FullScreenPhotoViewerState extends State<_FullScreenPhotoViewer> {
                                 ],
                               ),
                             ),
+                          ),
+                        if (widget.onAssignWonder != null && !currentPhoto.isVideo)
+                          Builder(
+                            builder: (_) {
+                              final assignedWonders =
+                                  widget.getAssignedWondersForPhoto?.call(currentPhoto.id) ?? const <WorldWonder>[];
+                              final hasWonder = assignedWonders.isNotEmpty;
+                              final tooltip = hasWonder
+                                  ? 'Merveille : ${assignedWonders.map((w) => w.name).join(', ')}'
+                                  : 'Assigner à une merveille du monde';
+                              return IconButton(
+                                tooltip: tooltip,
+                                icon: Icon(
+                                  Icons.account_balance_rounded,
+                                  color: hasWonder ? const Color(0xFF10B981) : const Color(0xFFFBBF24),
+                                  size: 21,
+                                ),
+                                onPressed: () async {
+                                  await widget.onAssignWonder!(context, currentPhoto);
+                                  if (mounted) setState(() {});
+                                },
+                              );
+                            },
                           ),
                         if (widget.onSharePhoto != null)
                           IconButton(
@@ -9327,7 +9855,7 @@ Future<void> _showUploadEnqueueFeedback(
 
 enum _TripLayoutMode { byDay, gridCompact, gridStandard, gridLarge, list }
 
-enum _TripSortMode { dateDesc, dateAsc, ratingDesc, nameAsc, nameDesc, authorAsc }
+enum _TripSortMode { dateDesc, dateAsc, custom, ratingDesc, nameAsc, nameDesc, authorAsc }
 
 enum _TripMediaFilter { all, photosOnly, videosOnly }
 
@@ -9342,6 +9870,10 @@ class _ActiveTripScreen extends StatefulWidget {
     void Function(int done, int total) onProgress,
   ) onUploadSelectedFiles;
   final Future<void> Function() onAddViaLink;
+  final AlbumOrderConfig? initialOrderConfig;
+  final Future<void> Function(AlbumOrderConfig config)? onSaveTripOrder;
+  final List<AlbumNode> destinationFolders;
+  final Future<void> Function(String albumName, String? parentFolderId)? onArchiveAndFinishTrip;
   final Future<void> Function() onTerminateTrip;
   final Future<void> Function(List<PhotoItem> photos) onBulkDeleteTripPhotos;
   final Future<void> Function(PhotoItem photo, List<PhotoItem> allTripMedia) onOpenPhoto;
@@ -9358,6 +9890,10 @@ class _ActiveTripScreen extends StatefulWidget {
     required this.gdriveUrl,
     required this.onUploadSelectedFiles,
     required this.onAddViaLink,
+    this.initialOrderConfig,
+    this.onSaveTripOrder,
+    this.destinationFolders = const [],
+    this.onArchiveAndFinishTrip,
     required this.onTerminateTrip,
     required this.onBulkDeleteTripPhotos,
     required this.onOpenPhoto,
@@ -9380,6 +9916,7 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
 
   _TripLayoutMode _layoutMode = _TripLayoutMode.byDay;
   _TripSortMode _sortMode = _TripSortMode.dateDesc;
+  List<int> _customOrderIds = [];
   _TripMediaFilter _mediaFilter = _TripMediaFilter.all;
   PhotoFlagStatus? _statusFilter;
   int _minStarsFilter = 0;
@@ -9388,6 +9925,13 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
   @override
   void initState() {
     super.initState();
+    final cfg = widget.initialOrderConfig;
+    if (cfg != null) {
+      _customOrderIds = List<int>.from(cfg.customPhotoIds);
+      if (cfg.defaultMode == AlbumSortMode.custom && _customOrderIds.isNotEmpty) {
+        _sortMode = _TripSortMode.custom;
+      }
+    }
     UploadQueueService.instance.addOnRecordUploadedListener(_onTripPhotoUploaded);
   }
 
@@ -9405,9 +9949,11 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
   String _sortLabel(_TripSortMode mode) {
     switch (mode) {
       case _TripSortMode.dateDesc:
-        return 'Date (récent → ancien)';
+        return 'Date de prise (récent → ancien)';
       case _TripSortMode.dateAsc:
-        return 'Date (ancien → récent)';
+        return 'Date de prise (ancien → récent)';
+      case _TripSortMode.custom:
+        return 'Ordre personnalisé';
       case _TripSortMode.ratingDesc:
         return 'Note (★ décroissant)';
       case _TripSortMode.nameAsc:
@@ -9452,15 +9998,35 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
   int _comparePhotos(PhotoItem a, PhotoItem b) {
     switch (_sortMode) {
       case _TripSortMode.dateDesc:
-        final ka = a.captureDate.isNotEmpty ? a.captureDate : a.dateFolder;
-        final kb = b.captureDate.isNotEmpty ? b.captureDate : b.dateFolder;
-        final c = kb.compareTo(ka);
-        return c != 0 ? c : b.id.compareTo(a.id);
+        final da = _parsePhotoCaptureDate(a);
+        final db = _parsePhotoCaptureDate(b);
+        if (da != null && db != null) {
+          final c = db.compareTo(da);
+          if (c != 0) return c;
+        } else if (da != null || db != null) {
+          return db != null ? 1 : -1;
+        }
+        return b.filename.toLowerCase().compareTo(a.filename.toLowerCase());
       case _TripSortMode.dateAsc:
-        final ka = a.captureDate.isNotEmpty ? a.captureDate : a.dateFolder;
-        final kb = b.captureDate.isNotEmpty ? b.captureDate : b.dateFolder;
-        final c = ka.compareTo(kb);
-        return c != 0 ? c : a.id.compareTo(b.id);
+        final da = _parsePhotoCaptureDate(a);
+        final db = _parsePhotoCaptureDate(b);
+        if (da != null && db != null) {
+          final c = da.compareTo(db);
+          if (c != 0) return c;
+        } else if (da != null || db != null) {
+          return da != null ? -1 : 1;
+        }
+        return a.filename.toLowerCase().compareTo(b.filename.toLowerCase());
+      case _TripSortMode.custom:
+        final ia = _customOrderIds.indexOf(a.id);
+        final ib = _customOrderIds.indexOf(b.id);
+        if (ia >= 0 && ib >= 0) return ia.compareTo(ib);
+        if (ia >= 0) return -1;
+        if (ib >= 0) return 1;
+        final da = _parsePhotoCaptureDate(a);
+        final db = _parsePhotoCaptureDate(b);
+        if (da != null && db != null) return da.compareTo(db);
+        return a.id.compareTo(b.id);
       case _TripSortMode.ratingDesc:
         final ra = widget.ratingsByPhotoId?[a.id]?.rating ?? 0;
         final rb = widget.ratingsByPhotoId?[b.id]?.rating ?? 0;
@@ -9591,46 +10157,232 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
     }
   }
 
-  Future<void> _confirmTerminateTrip() async {
-    final confirm = await showDialog<bool>(
+  Future<void> _openReorderTripDialog(List<PhotoItem> currentMedia) async {
+    if (currentMedia.length < 2) return;
+    final working = List<PhotoItem>.from(currentMedia);
+    final saved = await showDialog<List<int>>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: Colors.white,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-        title: const Text(
-          'Terminer et supprimer le voyage ?',
-          style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Color(0xFF1E293B)),
-        ),
-        content: const Text(
-          'Une fois les vacances terminées, vous pouvez supprimer cet album collaboratif afin de pouvoir créer un prochain voyage en cours.\n\n(Pensez à télécharger les photos avant si besoin.)',
-          style: TextStyle(fontSize: 13, color: Color(0xFF475569)),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Annuler'),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          backgroundColor: Colors.white,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+          title: const Row(
+            children: [
+              Icon(Icons.swap_vert_rounded, color: Color(0xFFF97316)),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Réorganiser l\'album en cours',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Color(0xFF1E293B)),
+                ),
+              ),
+            ],
           ),
-          FilledButton.icon(
-            style: FilledButton.styleFrom(backgroundColor: const Color(0xFFEF4444)),
-            onPressed: () => Navigator.of(ctx).pop(true),
-            icon: const Icon(Icons.delete_outline, size: 17),
-            label: const Text('Supprimer le voyage'),
+          content: SizedBox(
+            width: 420,
+            height: 440,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Glissez-déposez les photos pour définir l\'ordre personnalisé.',
+                  style: TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+                ),
+                const SizedBox(height: 10),
+                Expanded(
+                  child: ReorderableListView.builder(
+                    itemCount: working.length,
+                    onReorder: (oldIndex, newIndex) {
+                      setDialogState(() {
+                        if (newIndex > oldIndex) newIndex--;
+                        final item = working.removeAt(oldIndex);
+                        working.insert(newIndex, item);
+                      });
+                    },
+                    itemBuilder: (_, idx) {
+                      final p = working[idx];
+                      final dateLabel = _formatPhotoCaptureLabel(p);
+                      return ListTile(
+                        key: ValueKey('trip_reorder_${p.id}'),
+                        dense: true,
+                        leading: ClipRRect(
+                          borderRadius: BorderRadius.circular(6),
+                          child: SizedBox(
+                            width: 42,
+                            height: 42,
+                            child: p.thumbnailUrl != null
+                                ? Image.network(p.thumbnailUrl!, fit: BoxFit.cover)
+                                : const Icon(Icons.photo, color: Color(0xFF94A3B8)),
+                          ),
+                        ),
+                        title: Text(
+                          p.filename,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                        ),
+                        subtitle: dateLabel != null
+                            ? Text(dateLabel, style: const TextStyle(fontSize: 11, color: Color(0xFF64748B)))
+                            : null,
+                        trailing: const Icon(Icons.drag_handle_rounded, color: Color(0xFF94A3B8)),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
           ),
-        ],
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Annuler'),
+            ),
+            FilledButton.icon(
+              style: FilledButton.styleFrom(backgroundColor: const Color(0xFFF97316)),
+              onPressed: () => Navigator.of(ctx).pop(working.map((e) => e.id).toList()),
+              icon: const Icon(Icons.check_rounded, size: 17),
+              label: const Text('Enregistrer l\'ordre'),
+            ),
+          ],
+        ),
       ),
     );
-    if (confirm == true) {
+    if (saved == null) return;
+    setState(() {
+      _customOrderIds = saved;
+      _sortMode = _TripSortMode.custom;
+      if (_layoutMode == _TripLayoutMode.byDay) {
+        _layoutMode = _TripLayoutMode.gridStandard;
+      }
+    });
+    if (widget.onSaveTripOrder != null) {
+      await widget.onSaveTripOrder!(
+        AlbumOrderConfig(defaultMode: AlbumSortMode.custom, customPhotoIds: saved),
+      );
+    }
+  }
+
+  Future<void> _confirmTerminateTrip() async {
+    final nameCtrl = TextEditingController(text: widget.trip.title);
+    String? selectedParentId = widget.destinationFolders
+        .where((f) => f.id == '2956c2bdbaf04c7984849dbacdb605ab')
+        .map((f) => f.id)
+        .firstOrNull;
+
+    final action = await showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          backgroundColor: Colors.white,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+          title: const Row(
+            children: [
+              Icon(Icons.check_circle_outline_rounded, color: Color(0xFF10B981)),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Terminer le voyage en cours',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Color(0xFF1E293B)),
+                ),
+              ),
+            ],
+          ),
+          content: SizedBox(
+            width: 420,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Validez que ce voyage est terminé : il sera archivé dans un album permanent (classé dans le dossier de votre choix) et ne sera plus « en cours » sur la page d\'accueil.',
+                    style: TextStyle(fontSize: 12.5, color: Color(0xFF475569)),
+                  ),
+                  if (widget.onArchiveAndFinishTrip != null) ...[
+                    const SizedBox(height: 14),
+                    TextField(
+                      controller: nameCtrl,
+                      decoration: InputDecoration(
+                        labelText: 'Nom de l\'album archivé',
+                        isDense: true,
+                        filled: true,
+                        fillColor: const Color(0xFFF8FAFC),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<String?>(
+                      initialValue: selectedParentId,
+                      isExpanded: true,
+                      decoration: InputDecoration(
+                        labelText: 'Déplacer dans le dossier',
+                        isDense: true,
+                        filled: true,
+                        fillColor: const Color(0xFFF8FAFC),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                      ),
+                      items: [
+                        const DropdownMenuItem<String?>(
+                          value: null,
+                          child: Text('📁 Racine (Thématiques)'),
+                        ),
+                        ...widget.destinationFolders.map(
+                          (f) => DropdownMenuItem<String?>(
+                            value: f.id,
+                            child: Text(
+                              '📁 ${f.name}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ),
+                      ],
+                      onChanged: (val) => setDialogState(() => selectedParentId = val),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop('delete'),
+              style: TextButton.styleFrom(foregroundColor: const Color(0xFFEF4444)),
+              child: const Text('Supprimer sans archiver'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Annuler'),
+            ),
+            if (widget.onArchiveAndFinishTrip != null)
+              FilledButton.icon(
+                style: FilledButton.styleFrom(backgroundColor: const Color(0xFF10B981)),
+                onPressed: () => Navigator.of(ctx).pop('archive'),
+                icon: const Icon(Icons.archive_outlined, size: 17),
+                label: const Text('Terminer & archiver'),
+              ),
+          ],
+        ),
+      ),
+    );
+
+    if (action == 'archive' && widget.onArchiveAndFinishTrip != null) {
+      final finalName = nameCtrl.text.trim().isEmpty ? widget.trip.title : nameCtrl.text.trim();
+      await widget.onArchiveAndFinishTrip!(finalName, selectedParentId);
+      if (mounted) Navigator.of(context).pop();
+    } else if (action == 'delete') {
       await widget.onTerminateTrip();
       if (mounted) Navigator.of(context).pop();
     }
   }
 
   String _dayKey(PhotoItem p) {
+    final dt = _parsePhotoCaptureDate(p);
+    if (dt != null) {
+      return '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
+    }
     if (p.dateFolder.isNotEmpty && p.dateFolder.length >= 10) {
       return p.dateFolder.substring(0, 10);
-    }
-    if (p.captureDate.isNotEmpty && p.captureDate.length >= 10) {
-      return p.captureDate.substring(0, 10);
     }
     return 'Autres';
   }
@@ -10072,6 +10824,15 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
           ],
         ),
         actions: [
+          if (media.length >= 2)
+            IconButton(
+              tooltip: 'Réorganiser manuellement',
+              icon: Icon(
+                Icons.swap_vert_rounded,
+                color: _sortMode == _TripSortMode.custom ? const Color(0xFFF97316) : const Color(0xFF475569),
+              ),
+              onPressed: () => _openReorderTripDialog(visibleMedia),
+            ),
           if (media.isNotEmpty)
             IconButton(
               tooltip: _isSelectionMode ? 'Annuler la sélection' : 'Sélection multiple',
@@ -10090,8 +10851,8 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
             onPressed: () => _downloadAllPhotos(visibleMedia),
           ),
           IconButton(
-            tooltip: 'Terminer / supprimer ce voyage',
-            icon: const Icon(Icons.delete_outline_rounded, color: Color(0xFFEF4444)),
+            tooltip: 'Terminer & archiver ce voyage',
+            icon: const Icon(Icons.check_circle_outline_rounded, color: Color(0xFF10B981)),
             onPressed: _confirmTerminateTrip,
           ),
         ],

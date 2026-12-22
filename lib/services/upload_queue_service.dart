@@ -515,17 +515,22 @@ class UploadQueueService extends ChangeNotifier {
         );
 
         final now = DateTime.now();
+        final captured = await resolveUploadCaptureDate(
+          webBytes: task.webBytes,
+          filePath: task.filePath,
+          filename: task.filename,
+        );
         final dFolder =
-            '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+            '${captured.year}-${captured.month.toString().padLeft(2, '0')}-${captured.day.toString().padLeft(2, '0')}';
         _photoIdSeed++;
         final photoId = now.millisecondsSinceEpoch + _photoIdSeed;
 
         final rec = CustomPhotoRecord(
           id: photoId,
           filename: task.filename,
-          year: now.year.toString(),
+          year: captured.year.toString(),
           dateFolder: dFolder,
-          captureDate: now.toIso8601String(),
+          captureDate: captured.toIso8601String(),
           width: 0,
           height: 0,
           fileSize: actualSize,
@@ -645,4 +650,178 @@ class UploadQueueService extends ChangeNotifier {
       debugPrint('UploadQueueService showDuplicateNotification error: $e');
     }
   }
+}
+
+/// Extracts capture DateTime from EXIF JPEG tags, filename pattern, or file mtime.
+Future<DateTime> resolveUploadCaptureDate({
+  Uint8List? webBytes,
+  String? filePath,
+  required String filename,
+}) async {
+  try {
+    if (webBytes != null && webBytes.isNotEmpty) {
+      final exifDt = parseJpegExifDateTime(webBytes);
+      if (exifDt != null) return exifDt;
+    } else if (!kIsWeb && filePath != null && filePath.isNotEmpty) {
+      final file = File(filePath);
+      if (await file.exists()) {
+        final raf = await file.open();
+        try {
+          final len = await file.length();
+          final readLen = len > 131072 ? 131072 : len;
+          final headerBytes = await raf.read(readLen);
+          final exifDt = parseJpegExifDateTime(headerBytes);
+          if (exifDt != null) return exifDt;
+        } finally {
+          await raf.close();
+        }
+        final fromName = parseCaptureDateFromFilename(filename);
+        if (fromName != null) return fromName;
+        return await file.lastModified();
+      }
+    }
+  } catch (_) {}
+
+  final fromName = parseCaptureDateFromFilename(filename);
+  if (fromName != null) return fromName;
+  return DateTime.now();
+}
+
+DateTime? parseCaptureDateFromFilename(String filename) {
+  // Matches YYYYMMDD_HHMMSS(+ms), YYYY-MM-DD_HH-MM-SS, PXL_20260714_154203123, IMG_20260714_154203, etc.
+  final withTime = RegExp(
+    r'(?:^|[^0-9])(20\d{2}|19\d{2})[-_]?([01]\d)[-_]?([0-3]\d)[-_T ]([0-2]\d)[:-]?([0-5]\d)[:-]?([0-5]\d)(?:\d{1,3})?(?:[^0-9]|$)',
+  ).firstMatch(filename);
+  if (withTime != null) {
+    final y = int.parse(withTime.group(1)!);
+    final mo = int.parse(withTime.group(2)!);
+    final d = int.parse(withTime.group(3)!);
+    final h = int.parse(withTime.group(4)!);
+    final mi = int.parse(withTime.group(5)!);
+    final s = int.parse(withTime.group(6)!);
+    if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31 && h <= 23 && mi <= 59 && s <= 59) {
+      return DateTime(y, mo, d, h, mi, s);
+    }
+  }
+
+  final dateOnly = RegExp(
+    r'(?:^|[^0-9])(20\d{2}|19\d{2})[-_]?([01]\d)[-_]?([0-3]\d)(?:[^0-9]|$)',
+  ).firstMatch(filename);
+  if (dateOnly != null) {
+    final y = int.parse(dateOnly.group(1)!);
+    final mo = int.parse(dateOnly.group(2)!);
+    final d = int.parse(dateOnly.group(3)!);
+    if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) {
+      return DateTime(y, mo, d);
+    }
+  }
+  return null;
+}
+
+DateTime? _parseExifDateString(String raw) {
+  final cleaned = raw.trim().replaceAll('\x00', '');
+  final m = RegExp(r'^(\d{4}):(\d{2}):(\d{2})\s+(\d{2}):(\d{2}):(\d{2})').firstMatch(cleaned);
+  if (m == null) return null;
+  final y = int.parse(m.group(1)!);
+  final mo = int.parse(m.group(2)!);
+  final d = int.parse(m.group(3)!);
+  final h = int.parse(m.group(4)!);
+  final mi = int.parse(m.group(5)!);
+  final s = int.parse(m.group(6)!);
+  if (y < 1970 || mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || s > 59) {
+    return null;
+  }
+  return DateTime(y, mo, d, h, mi, s);
+}
+
+/// Lightweight JPEG EXIF parser reading DateTimeOriginal (0x9003),
+/// DateTimeDigitized (0x9004), or IFD0 DateTime (0x0132).
+DateTime? parseJpegExifDateTime(Uint8List bytes) {
+  if (bytes.length < 16 || bytes[0] != 0xFF || bytes[1] != 0xD8) return null;
+  int offset = 2;
+  while (offset + 4 < bytes.length) {
+    if (bytes[offset] != 0xFF) break;
+    final marker = bytes[offset + 1];
+    if (marker == 0xDA || marker == 0xD9) break; // SOS or EOI
+    final segLen = (bytes[offset + 2] << 8) | bytes[offset + 3];
+    if (segLen < 2 || offset + 2 + segLen > bytes.length) break;
+
+    if (marker == 0xE1 && segLen >= 16) {
+      final headerStart = offset + 4;
+      if (bytes[headerStart] == 0x45 && // E
+          bytes[headerStart + 1] == 0x78 && // x
+          bytes[headerStart + 2] == 0x69 && // i
+          bytes[headerStart + 3] == 0x66 && // f
+          bytes[headerStart + 4] == 0x00 &&
+          bytes[headerStart + 5] == 0x00) {
+        final tiffStart = headerStart + 6;
+        final segEnd = offset + 2 + segLen;
+        return _parseTiffExifDate(bytes, tiffStart, segEnd);
+      }
+    }
+    offset += 2 + segLen;
+  }
+  return null;
+}
+
+DateTime? _parseTiffExifDate(Uint8List bytes, int tiffStart, int segEnd) {
+  if (tiffStart + 8 > segEnd) return null;
+  final littleEndian = bytes[tiffStart] == 0x49 && bytes[tiffStart + 1] == 0x49;
+  final bigEndian = bytes[tiffStart] == 0x4D && bytes[tiffStart + 1] == 0x4D;
+  if (!littleEndian && !bigEndian) return null;
+
+  int readU16(int pos) => littleEndian
+      ? (bytes[pos] | (bytes[pos + 1] << 8))
+      : ((bytes[pos] << 8) | bytes[pos + 1]);
+  int readU32(int pos) => littleEndian
+      ? (bytes[pos] | (bytes[pos + 1] << 8) | (bytes[pos + 2] << 16) | (bytes[pos + 3] << 24))
+      : ((bytes[pos] << 24) | (bytes[pos + 1] << 16) | (bytes[pos + 2] << 8) | bytes[pos + 3]);
+
+  String? readAscii(int count, int valueOrOffsetPos) {
+    if (count <= 0 || count > 64) return null;
+    final start = count <= 4 ? valueOrOffsetPos : (tiffStart + readU32(valueOrOffsetPos));
+    if (start < tiffStart || start + count > segEnd) return null;
+    return String.fromCharCodes(bytes.sublist(start, start + count));
+  }
+
+  DateTime? ifd0Date;
+  DateTime? originalDate;
+  DateTime? digitizedDate;
+  int? exifIfdOffset;
+
+  void scanIfd(int ifdRelOffset, {required bool isExifIfd}) {
+    final ifdPos = tiffStart + ifdRelOffset;
+    if (ifdPos < tiffStart || ifdPos + 2 > segEnd) return;
+    final count = readU16(ifdPos);
+    for (int i = 0; i < count; i++) {
+      final entryPos = ifdPos + 2 + i * 12;
+      if (entryPos + 12 > segEnd) break;
+      final tag = readU16(entryPos);
+      final valCount = readU32(entryPos + 4);
+      final valPos = entryPos + 8;
+      if (!isExifIfd) {
+        if (tag == 0x8769) {
+          exifIfdOffset = readU32(valPos);
+        } else if (tag == 0x0132) {
+          final s = readAscii(valCount, valPos);
+          if (s != null) ifd0Date ??= _parseExifDateString(s);
+        }
+      } else {
+        if (tag == 0x9003) {
+          final s = readAscii(valCount, valPos);
+          if (s != null) originalDate ??= _parseExifDateString(s);
+        } else if (tag == 0x9004) {
+          final s = readAscii(valCount, valPos);
+          if (s != null) digitizedDate ??= _parseExifDateString(s);
+        }
+      }
+    }
+  }
+
+  final firstIfdOffset = readU32(tiffStart + 4);
+  scanIfd(firstIfdOffset, isExifIfd: false);
+  if (exifIfdOffset != null) {
+    scanIfd(exifIfdOffset!, isExifIfd: true);
+  }
+  return originalDate ?? digitizedDate ?? ifd0Date;
 }

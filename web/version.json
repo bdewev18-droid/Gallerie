@@ -1,6 +1,6 @@
 {
-  "version": "1.0.27",
-  "buildNumber": 28,
+  "version": "1.0.37",
+  "buildNumber": 38,
   "apkUrl": "https://github.com/bdewev18-droid/Gallerie/releases/latest/download/app-release.apk",
-  "releaseNotes": "v1.0.14 : Thème Vacances Soleil & Lagon, drapeaux sur la carte, double-tap zoom + swipe photo plein écran, pré-homepage et correction mise à jour APK."
+  "releaseNotes": "v1.0.37 : Assignation d'une photo à une Merveille du Monde (carrousel) + bouton Dissocier l'album + matching mot entier, Carte France dédiée par 13 Régions puis 96 Départements (dossiers français photos & vidéos), date de prise de vue en diapo, extraction EXIF/nom de fichier pour tri chronologique réel, réorganisation manuelle et archivage/clôture de l'album en cours."
 }

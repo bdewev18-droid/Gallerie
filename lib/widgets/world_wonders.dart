@@ -71,29 +71,59 @@ class WonderPhotoPreview {
 class WonderUserState {
   final bool manualVisited;
   final String? assignedAlbumId;
+  final bool albumUnlinked;
+  final List<int> assignedPhotoIds;
 
   const WonderUserState({
     this.manualVisited = false,
     this.assignedAlbumId,
+    this.albumUnlinked = false,
+    this.assignedPhotoIds = const [],
   });
+
+  WonderUserState copyWith({
+    bool? manualVisited,
+    String? assignedAlbumId,
+    bool clearAssignedAlbumId = false,
+    bool? albumUnlinked,
+    List<int>? assignedPhotoIds,
+  }) {
+    return WonderUserState(
+      manualVisited: manualVisited ?? this.manualVisited,
+      assignedAlbumId: clearAssignedAlbumId ? null : (assignedAlbumId ?? this.assignedAlbumId),
+      albumUnlinked: albumUnlinked ?? this.albumUnlinked,
+      assignedPhotoIds: assignedPhotoIds ?? this.assignedPhotoIds,
+    );
+  }
 
   Map<String, dynamic> toJson() => {
         'manualVisited': manualVisited,
         if (assignedAlbumId != null) 'assignedAlbumId': assignedAlbumId,
+        if (albumUnlinked) 'albumUnlinked': true,
+        if (assignedPhotoIds.isNotEmpty) 'assignedPhotoIds': assignedPhotoIds,
       };
 
-  factory WonderUserState.fromJson(Map<String, dynamic> json) => WonderUserState(
-        manualVisited: json['manualVisited'] as bool? ?? false,
-        assignedAlbumId: json['assignedAlbumId'] as String?,
-      );
+  factory WonderUserState.fromJson(Map<String, dynamic> json) {
+    final rawIds = json['assignedPhotoIds'];
+    final parsedIds = rawIds is List
+        ? rawIds.map((e) => e is int ? e : int.tryParse('$e')).whereType<int>().toList()
+        : const <int>[];
+    return WonderUserState(
+      manualVisited: json['manualVisited'] as bool? ?? false,
+      assignedAlbumId: json['assignedAlbumId'] as String?,
+      albumUnlinked: json['albumUnlinked'] as bool? ?? false,
+      assignedPhotoIds: parsedIds,
+    );
+  }
 }
 
 class WonderEvaluation {
   final WorldWonder wonder;
   final bool isVisited;
-  final String? validationSource; // 'GPS', 'Album', 'Manuel'
+  final String? validationSource; // 'GPS', 'Album', 'Photos', 'Manuel'
   final String? linkedAlbumId;
   final String? linkedAlbumName;
+  final List<int> assignedPhotoIds;
   final List<WonderPhotoPreview> photos;
 
   const WonderEvaluation({
@@ -102,6 +132,7 @@ class WonderEvaluation {
     this.validationSource,
     this.linkedAlbumId,
     this.linkedAlbumName,
+    this.assignedPhotoIds = const [],
     this.photos = const [],
   });
 }
@@ -388,6 +419,20 @@ double haversineKm(double lat1, double lon1, double lat2, double lon2) {
   return r * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a));
 }
 
+bool wonderMatchesAlbumName(WorldWonder wonder, String albumName) {
+  final trimmed = albumName.trim();
+  if (trimmed.isEmpty) return false;
+  for (final kw in wonder.keywords) {
+    final pattern = RegExp(
+      '(?<![\\p{L}\\p{N}])${RegExp.escape(kw)}(?![\\p{L}\\p{N}])',
+      caseSensitive: false,
+      unicode: true,
+    );
+    if (pattern.hasMatch(trimmed)) return true;
+  }
+  return false;
+}
+
 class WonderDetailSheet extends StatefulWidget {
   final WonderEvaluation evaluation;
   final List<WonderAlbumOption> availableAlbums;
@@ -482,7 +527,13 @@ class _WonderDetailSheetState extends State<WonderDetailSheet> {
     );
 
     if (picked != null) {
-      widget.onUpdateState(WonderUserState(manualVisited: true, assignedAlbumId: picked.id));
+      widget.onUpdateState(
+        WonderUserState(
+          manualVisited: true,
+          assignedAlbumId: picked.id,
+          assignedPhotoIds: widget.evaluation.assignedPhotoIds,
+        ),
+      );
     }
   }
 
@@ -669,11 +720,33 @@ class _WonderDetailSheetState extends State<WonderDetailSheet> {
                         style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
                       ),
                     ),
+                  if (eval.linkedAlbumId != null)
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: const Color(0xFFDC2626),
+                        side: const BorderSide(color: Color(0xFFFCA5A5)),
+                      ),
+                      onPressed: () => widget.onUpdateState(
+                        WonderUserState(
+                          manualVisited: false,
+                          assignedAlbumId: null,
+                          albumUnlinked: true,
+                          assignedPhotoIds: eval.assignedPhotoIds,
+                        ),
+                      ),
+                      icon: const Icon(Icons.link_off_rounded, size: 17),
+                      label: const Text(
+                        'Dissocier l\'album',
+                        style: TextStyle(fontSize: 12.5),
+                      ),
+                    ),
                   TextButton.icon(
                     onPressed: () => widget.onUpdateState(
                       WonderUserState(
                         manualVisited: !eval.isVisited,
                         assignedAlbumId: eval.linkedAlbumId,
+                        albumUnlinked: eval.linkedAlbumId == null,
+                        assignedPhotoIds: eval.assignedPhotoIds,
                       ),
                     ),
                     icon: Icon(
@@ -716,15 +789,50 @@ class _WonderDetailSheetState extends State<WonderDetailSheet> {
                     itemBuilder: (_, idx) {
                       final p = eval.photos[idx];
                       final url = p.largePreviewUrl ?? p.thumbnailUrl;
+                      final isManuallyAssigned = eval.assignedPhotoIds.contains(p.id);
                       return Padding(
                         padding: const EdgeInsets.only(right: 10),
                         child: ClipRRect(
                           borderRadius: BorderRadius.circular(14),
-                          child: Container(
-                            color: const Color(0xFFF1F5F9),
-                            child: url != null
-                                ? Image.network(url, fit: BoxFit.cover)
-                                : const Center(child: Icon(Icons.photo_outlined, size: 32, color: Color(0xFF94A3B8))),
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              Container(
+                                color: const Color(0xFFF1F5F9),
+                                child: url != null
+                                    ? Image.network(url, fit: BoxFit.cover)
+                                    : const Center(child: Icon(Icons.photo_outlined, size: 32, color: Color(0xFF94A3B8))),
+                              ),
+                              if (isManuallyAssigned)
+                                Positioned(
+                                  top: 8,
+                                  right: 8,
+                                  child: Material(
+                                    color: Colors.black.withValues(alpha: 0.55),
+                                    shape: const CircleBorder(),
+                                    child: InkWell(
+                                      customBorder: const CircleBorder(),
+                                      onTap: () {
+                                        final nextIds = eval.assignedPhotoIds.where((id) => id != p.id).toList();
+                                        widget.onUpdateState(
+                                          WonderUserState(
+                                            manualVisited: eval.isVisited,
+                                            assignedAlbumId: eval.linkedAlbumId,
+                                            assignedPhotoIds: nextIds,
+                                          ),
+                                        );
+                                      },
+                                      child: const Tooltip(
+                                        message: 'Retirer cette photo du carrousel',
+                                        child: Padding(
+                                          padding: EdgeInsets.all(5),
+                                          child: Icon(Icons.close_rounded, size: 15, color: Colors.white),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                            ],
                           ),
                         ),
                       );
@@ -742,7 +850,7 @@ class _WonderDetailSheetState extends State<WonderDetailSheet> {
                     border: Border.all(color: const Color(0xFFF1E6D2)),
                   ),
                   child: const Text(
-                    'Aucune photo associée pour le moment. Associez un album Lightroom ou ajoutez des photos géotaguées pour remplir le carrousel.',
+                    'Aucune photo associée pour le moment. Associez un album, assignez une photo à cette merveille ou ajoutez des photos géotaguées pour remplir le carrousel.',
                     style: TextStyle(fontSize: 12, color: Color(0xFF64748B)),
                   ),
                 ),
@@ -753,4 +861,183 @@ class _WonderDetailSheetState extends State<WonderDetailSheet> {
       ],
     );
   }
+}
+
+Future<String?> showAssignWonderDialog(
+  BuildContext context, {
+  required int photoId,
+  required Map<String, WonderUserState> wonderStates,
+  String? photoTitle,
+}) {
+  String query = '';
+  return showDialog<String>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setDialogState) {
+        final q = query.trim().toLowerCase();
+        final filtered = q.isEmpty
+            ? kWorldWonders
+            : kWorldWonders
+                .where(
+                  (w) =>
+                      w.name.toLowerCase().contains(q) ||
+                      w.countryName.toLowerCase().contains(q) ||
+                      w.locationName.toLowerCase().contains(q),
+                )
+                .toList();
+        final modern = filtered.where((w) => w.category == WonderCategory.modern).toList();
+        final ancient = filtered.where((w) => w.category == WonderCategory.ancient).toList();
+
+        Widget buildWonderTile(WorldWonder w) {
+          final state = wonderStates[w.id];
+          final assignedIds = state?.assignedPhotoIds ?? const <int>[];
+          final isAssigned = assignedIds.contains(photoId);
+          return ListTile(
+            dense: true,
+            contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            tileColor: isAssigned ? const Color(0xFFFFF7ED) : null,
+            leading: Text(w.flag, style: const TextStyle(fontSize: 22)),
+            title: Text(
+              w.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 13.5,
+                fontWeight: isAssigned ? FontWeight.w700 : FontWeight.w600,
+                color: const Color(0xFF1E293B),
+              ),
+            ),
+            subtitle: Text(
+              assignedIds.isNotEmpty
+                  ? '${w.locationName} · ${assignedIds.length} photo(s) assignée(s)'
+                  : w.locationName,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 11.5, color: Color(0xFF64748B)),
+            ),
+            trailing: isAssigned
+                ? Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF10B981).withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: const Color(0xFF10B981)),
+                    ),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.check_circle_rounded, size: 14, color: Color(0xFF059669)),
+                        SizedBox(width: 4),
+                        Text(
+                          'Carrousel',
+                          style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: Color(0xFF059669)),
+                        ),
+                      ],
+                    ),
+                  )
+                : const Icon(Icons.add_circle_outline_rounded, size: 20, color: Color(0xFFF97316)),
+            onTap: () => Navigator.of(ctx).pop(w.id),
+          );
+        }
+
+        return AlertDialog(
+          title: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Row(
+                children: [
+                  Icon(Icons.account_balance_rounded, color: Color(0xFFF97316), size: 20),
+                  SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Assigner à une merveille',
+                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ],
+              ),
+              if (photoTitle != null && photoTitle.isNotEmpty) ...[
+                const SizedBox(height: 3),
+                Text(
+                  photoTitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.normal, color: Color(0xFF64748B)),
+                ),
+              ],
+            ],
+          ),
+          content: SizedBox(
+            width: 390,
+            height: 430,
+            child: Column(
+              children: [
+                TextField(
+                  decoration: InputDecoration(
+                    hintText: 'Rechercher une merveille...',
+                    prefixIcon: const Icon(Icons.search, size: 18),
+                    isDense: true,
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                  onChanged: (v) => setDialogState(() => query = v),
+                ),
+                const SizedBox(height: 10),
+                Expanded(
+                  child: filtered.isEmpty
+                      ? const Center(
+                          child: Text(
+                            'Aucune merveille trouvée',
+                            style: TextStyle(color: Color(0xFF64748B)),
+                          ),
+                        )
+                      : ListView(
+                          children: [
+                            if (modern.isNotEmpty) ...[
+                              const Padding(
+                                padding: EdgeInsets.fromLTRB(6, 4, 6, 4),
+                                child: Text(
+                                  '7 NOUVELLES MERVEILLES DU MONDE',
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: 0.6,
+                                    color: Color(0xFFF97316),
+                                  ),
+                                ),
+                              ),
+                              ...modern.map(buildWonderTile),
+                            ],
+                            if (ancient.isNotEmpty) ...[
+                              const Padding(
+                                padding: EdgeInsets.fromLTRB(6, 12, 6, 4),
+                                child: Text(
+                                  '7 MERVEILLES DU MONDE ANTIQUE',
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: 0.6,
+                                    color: Color(0xFF0E7490),
+                                  ),
+                                ),
+                              ),
+                              ...ancient.map(buildWonderTile),
+                            ],
+                          ],
+                        ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Fermer'),
+            ),
+          ],
+        );
+      },
+    ),
+  );
 }
