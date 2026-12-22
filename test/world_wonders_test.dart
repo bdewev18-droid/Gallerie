@@ -177,4 +177,116 @@ void main() {
       expect(picked, 'halong_bay');
     });
   });
+
+  group('Wonder cover photo & carousel', () {
+    test('WonderUserState round-trips coverPhotoId and useDefaultCover', () {
+      const state = WonderUserState(
+        manualVisited: true,
+        assignedPhotoIds: [11, 22],
+        coverPhotoId: 22,
+        useDefaultCover: false,
+      );
+      final restored = WonderUserState.fromJson(state.toJson());
+      expect(restored.coverPhotoId, 22);
+      expect(restored.useDefaultCover, isFalse);
+
+      const defaultCoverState = WonderUserState(
+        manualVisited: true,
+        assignedPhotoIds: [11],
+        useDefaultCover: true,
+      );
+      final restoredDefault = WonderUserState.fromJson(defaultCoverState.toJson());
+      expect(restoredDefault.coverPhotoId, isNull);
+      expect(restoredDefault.useDefaultCover, isTrue);
+    });
+
+    test('WonderEvaluation resolves explicit cover photo or default presentation photo', () {
+      final wonder = kWorldWonders.firstWhere((w) => w.id == 'colosseum');
+      const p1 = WonderPhotoPreview(id: 1, filename: 'a.jpg', thumbnailUrl: 'https://example.com/1.jpg');
+      const p2 = WonderPhotoPreview(id: 2, filename: 'b.jpg', thumbnailUrl: 'https://example.com/2.jpg');
+
+      final defaultWithPhotos = WonderEvaluation(wonder: wonder, isVisited: true, photos: const [p1, p2]);
+      expect(defaultWithPhotos.resolvedCoverPhoto?.id, 1);
+      expect(defaultWithPhotos.isDefaultCoverActive, isFalse);
+
+      final customCover = WonderEvaluation(
+        wonder: wonder,
+        isVisited: true,
+        photos: const [p1, p2],
+        coverPhotoId: 2,
+      );
+      expect(customCover.resolvedCoverPhoto?.id, 2);
+      expect(customCover.resolvedCoverThumbUrl, 'https://example.com/2.jpg');
+
+      final forcePresentation = WonderEvaluation(
+        wonder: wonder,
+        isVisited: true,
+        photos: const [p1, p2],
+        useDefaultCover: true,
+      );
+      expect(forcePresentation.resolvedCoverPhoto, isNull);
+      expect(forcePresentation.isDefaultCoverActive, isTrue);
+      expect(forcePresentation.resolvedCoverUrl, isNull);
+    });
+
+    testWidgets('WonderDetailSheet carousel includes presentation + user photos and sets cover', (tester) async {
+      final wonder = kWorldWonders.firstWhere((w) => w.id == 'colosseum');
+      WonderUserState? lastUpdated;
+      final ctrl = ScrollController();
+      addTearDown(ctrl.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: WonderDetailSheet(
+              evaluation: WonderEvaluation(
+                wonder: wonder,
+                isVisited: true,
+                assignedPhotoIds: const [10, 20],
+                photos: const [
+                  WonderPhotoPreview(id: 10, filename: 'rome1.jpg', captureDate: '2026-08-01 10:00:00'),
+                  WonderPhotoPreview(id: 20, filename: 'rome2.jpg', captureDate: '2026-08-02 11:00:00'),
+                ],
+                coverPhotoId: 10,
+              ),
+              availableAlbums: const [],
+              scrollController: ctrl,
+              onUpdateState: (s) => lastUpdated = s,
+              onOpenAlbum: (_) {},
+              onClose: () {},
+            ),
+          ),
+        ),
+      );
+
+      // Scroll down to bring carousel into view
+      await tester.drag(find.byType(ListView).first, const Offset(0, -450));
+      await tester.pumpAndSettle();
+
+      // Slide 0 is presentation photo (1 / 3)
+      expect(find.text('1 / 3'), findsOneWidget);
+      expect(find.text('Photo de présentation'), findsOneWidget);
+
+      // Setting presentation photo as cover
+      await tester.tap(find.text('Définir en couverture'));
+      await tester.pumpAndSettle();
+      expect(lastUpdated?.useDefaultCover, isTrue);
+      expect(lastUpdated?.coverPhotoId, isNull);
+
+      // Navigate to slide 2 (user photo #20) via Next arrow twice
+      await tester.tap(find.byTooltip('Photo suivante'));
+      await tester.pumpAndSettle();
+      expect(find.text('2 / 3'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Photo suivante'));
+      await tester.pumpAndSettle();
+      expect(find.text('3 / 3'), findsOneWidget);
+
+      // Set user photo #20 as cover
+      await tester.tap(find.text('Définir en couverture'));
+      await tester.pumpAndSettle();
+      expect(lastUpdated?.useDefaultCover, isFalse);
+      expect(lastUpdated?.coverPhotoId, 20);
+    });
+  });
 }

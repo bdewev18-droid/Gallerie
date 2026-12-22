@@ -26,8 +26,8 @@ import 'widgets/viewer_management_screen.dart';
 import 'widgets/world_map_tab.dart';
 import 'widgets/world_wonders.dart';
 
-const int appBuildNumber = 41;
-const String appVersionLabel = "1.0.40";
+const int appBuildNumber = 42;
+const String appVersionLabel = "1.0.41";
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -2322,9 +2322,11 @@ class _HomeScreenState extends State<HomeScreen> {
     if (!mounted) return;
     final messenger = ScaffoldMessenger.maybeOf(context);
     messenger?.hideCurrentSnackBar();
-    messenger?.showSnackBar(
+    final controller = messenger?.showSnackBar(
       SnackBar(
         backgroundColor: const Color(0xFF0F172A),
+        duration: const Duration(seconds: 4),
+        behavior: SnackBarBehavior.floating,
         content: const Text(
           'Nouveauté masquée du flux pour tout le monde',
           style: TextStyle(color: Colors.white),
@@ -2336,6 +2338,13 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
       ),
     );
+    if (controller != null) {
+      Future<void>.delayed(const Duration(seconds: 4), () {
+        if (mounted) {
+          controller.close();
+        }
+      });
+    }
   }
 
   Future<void> _handleUnhideFeedAlbum(String albumId) async {
@@ -9512,6 +9521,7 @@ String? _formatPhotoCaptureLabel(PhotoItem p) {
 
 class _FullScreenPhotoViewerState extends State<_FullScreenPhotoViewer> {
   late final PageController _pageController;
+  final FocusNode _keyboardFocusNode = FocusNode();
   late int _currentIndex;
   Matrix4 _sharedZoomMatrix = Matrix4.identity();
   bool _isCurrentZoomed = false;
@@ -9527,8 +9537,83 @@ class _FullScreenPhotoViewerState extends State<_FullScreenPhotoViewer> {
 
   @override
   void dispose() {
+    _keyboardFocusNode.dispose();
     _pageController.dispose();
     super.dispose();
+  }
+
+  void _goToPage(int targetIndex) {
+    if (targetIndex < 0 || targetIndex >= widget.photos.length) return;
+    if (_pageController.hasClients) {
+      _pageController.animateToPage(
+        targetIndex,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+      );
+    } else {
+      setState(() => _currentIndex = targetIndex);
+    }
+  }
+
+  KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    if (HardwareKeyboard.instance.isControlPressed ||
+        HardwareKeyboard.instance.isMetaPressed ||
+        HardwareKeyboard.instance.isAltPressed) {
+      return KeyEventResult.ignored;
+    }
+
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.arrowRight) {
+      _goToPage(_currentIndex + 1);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowLeft) {
+      _goToPage(_currentIndex - 1);
+      return KeyEventResult.handled;
+    }
+
+    // Les actions de tri/cœur ne se déclenchent qu'à l'appui initial (pas en répétition)
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+
+    if (key == LogicalKeyboardKey.escape) {
+      Navigator.of(context).pop();
+      return KeyEventResult.handled;
+    }
+
+    final currentPhoto = widget.photos[_currentIndex];
+    final rateRec = widget.ratingsByPhotoId?[currentPhoto.id] ?? const PhotoRatingRecord();
+
+    if (key == LogicalKeyboardKey.keyX && widget.onUpdateRating != null) {
+      HapticFeedback.selectionClick();
+      final next = rateRec.status == PhotoFlagStatus.reject
+          ? PhotoFlagStatus.neutral
+          : PhotoFlagStatus.reject;
+      widget.onUpdateRating!(currentPhoto, rateRec.rating, next);
+      setState(() {});
+      return KeyEventResult.handled;
+    }
+
+    if (key == LogicalKeyboardKey.keyS && widget.onUpdateRating != null) {
+      HapticFeedback.selectionClick();
+      final next = rateRec.status == PhotoFlagStatus.choose
+          ? PhotoFlagStatus.neutral
+          : PhotoFlagStatus.choose;
+      widget.onUpdateRating!(currentPhoto, rateRec.rating, next);
+      setState(() {});
+      return KeyEventResult.handled;
+    }
+
+    if (key == LogicalKeyboardKey.keyQ && widget.onToggleLike != null) {
+      HapticFeedback.selectionClick();
+      widget.onToggleLike!(currentPhoto);
+      setState(() {});
+      return KeyEventResult.handled;
+    }
+
+    return KeyEventResult.ignored;
   }
 
   void _resetSharedZoom() {
@@ -9557,9 +9642,13 @@ class _FullScreenPhotoViewerState extends State<_FullScreenPhotoViewer> {
           )
         : null;
 
-    return Scaffold(
-      backgroundColor: Colors.black,
-      body: Stack(
+    return Focus(
+      focusNode: _keyboardFocusNode,
+      autofocus: true,
+      onKeyEvent: _handleKeyEvent,
+      child: Scaffold(
+        backgroundColor: Colors.black,
+        body: Stack(
         fit: StackFit.expand,
         children: [
           // Image plein écran bord à bord (un tap masque/affiche les contrôles)
@@ -9934,7 +10023,7 @@ class _FullScreenPhotoViewerState extends State<_FullScreenPhotoViewer> {
                                 ),
                                 // 4 Statuts : Rejetée · Neutre · Validée · À choisir (?)
                                 _buildFlagPillButton(
-                                  tooltip: 'Rejetée',
+                                  tooltip: 'Rejetée (X)',
                                   icon: Icons.close_rounded,
                                   isActive: rateRec.status == PhotoFlagStatus.reject,
                                   activeColor: const Color(0xFFEF4444),
@@ -9976,7 +10065,7 @@ class _FullScreenPhotoViewerState extends State<_FullScreenPhotoViewer> {
                                 ),
                                 const SizedBox(width: 3),
                                 _buildFlagPillButton(
-                                  tooltip: 'À choisir (?)',
+                                  tooltip: 'À choisir / Comparer (S)',
                                   icon: Icons.question_mark_rounded,
                                   isActive: rateRec.status == PhotoFlagStatus.choose,
                                   activeColor: const Color(0xFFA78BFA),
@@ -10001,6 +10090,7 @@ class _FullScreenPhotoViewerState extends State<_FullScreenPhotoViewer> {
             ),
         ],
       ),
+    ),
     );
   }
 

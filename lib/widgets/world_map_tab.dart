@@ -674,9 +674,9 @@ class _WorldMapTabState extends State<WorldMapTab> {
     if (mounted) setState(() => _wonderStates = loaded);
   }
 
-  List<WonderEvaluation> _evaluateWonders() {
+  List<WonderEvaluation> _evaluateWonders({Map<String, WonderUserState>? statesOverride}) {
     final albumsById = {for (final a in widget.wonderAlbums) a.id: a};
-    final states = _effectiveWonderStates;
+    final states = statesOverride ?? _effectiveWonderStates;
     return kWorldWonders.map((w) {
       final userState = states[w.id];
       final assignedPhotoIds = userState?.assignedPhotoIds ?? const <int>[];
@@ -734,6 +734,8 @@ class _WorldMapTabState extends State<WorldMapTab> {
         linkedAlbumName: linkedName,
         assignedPhotoIds: assignedPhotoIds,
         photos: photos,
+        coverPhotoId: userState?.coverPhotoId,
+        useDefaultCover: userState?.useDefaultCover ?? false,
       );
     }).toList();
   }
@@ -741,11 +743,18 @@ class _WorldMapTabState extends State<WorldMapTab> {
   void _openWonderDetails(WonderEvaluation eval) {
     _mapController.move(LatLng(eval.wonder.lat, eval.wonder.lon), math.max(_currentZoom, 5.0));
     final isCompact = MediaQuery.of(context).size.width < 700;
+    WonderEvaluation currentEval = eval;
 
-    void handleUpdate(WonderUserState nextState) {
+    void handleUpdate(WonderUserState nextState, StateSetter setSheetState) {
       final updated = Map<String, WonderUserState>.from(_effectiveWonderStates);
       updated[eval.wonder.id] = nextState;
       setState(() => _wonderStates = updated);
+      final refreshedList = _evaluateWonders(statesOverride: updated);
+      final refreshed = refreshedList.firstWhere(
+        (e) => e.wonder.id == eval.wonder.id,
+        orElse: () => currentEval,
+      );
+      setSheetState(() => currentEval = refreshed);
       WondersStorage.save(updated).then((_) {
         widget.onWonderStatesChanged?.call();
       });
@@ -759,43 +768,17 @@ class _WorldMapTabState extends State<WorldMapTab> {
         shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
         ),
-        builder: (ctx) => DraggableScrollableSheet(
-          initialChildSize: 0.78,
-          minChildSize: 0.45,
-          maxChildSize: 0.94,
-          expand: false,
-          builder: (_, scrollCtrl) => WonderDetailSheet(
-            evaluation: eval,
-            availableAlbums: widget.wonderAlbums,
-            scrollController: scrollCtrl,
-            onUpdateState: (s) {
-              handleUpdate(s);
-              Navigator.of(ctx).pop();
-            },
-            onOpenAlbum: (id) {
-              Navigator.of(ctx).pop();
-              widget.onOpenAlbum(id);
-            },
-            onClose: () => Navigator.of(ctx).pop(),
-          ),
-        ),
-      );
-    } else {
-      showDialog<void>(
-        context: context,
-        builder: (ctx) => Dialog(
-          backgroundColor: Colors.white,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 540, maxHeight: 680),
-            child: WonderDetailSheet(
-              evaluation: eval,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setSheetState) => DraggableScrollableSheet(
+            initialChildSize: 0.82,
+            minChildSize: 0.45,
+            maxChildSize: 0.94,
+            expand: false,
+            builder: (_, scrollCtrl) => WonderDetailSheet(
+              evaluation: currentEval,
               availableAlbums: widget.wonderAlbums,
-              scrollController: ScrollController(),
-              onUpdateState: (s) {
-                handleUpdate(s);
-                Navigator.of(ctx).pop();
-              },
+              scrollController: scrollCtrl,
+              onUpdateState: (s) => handleUpdate(s, setSheetState),
               onOpenAlbum: (id) {
                 Navigator.of(ctx).pop();
                 widget.onOpenAlbum(id);
@@ -805,6 +788,31 @@ class _WorldMapTabState extends State<WorldMapTab> {
           ),
         ),
       );
+    } else {
+      final desktopScrollCtrl = ScrollController();
+      showDialog<void>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setSheetState) => Dialog(
+            backgroundColor: Colors.white,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 560, maxHeight: 720),
+              child: WonderDetailSheet(
+                evaluation: currentEval,
+                availableAlbums: widget.wonderAlbums,
+                scrollController: desktopScrollCtrl,
+                onUpdateState: (s) => handleUpdate(s, setSheetState),
+                onOpenAlbum: (id) {
+                  Navigator.of(ctx).pop();
+                  widget.onOpenAlbum(id);
+                },
+                onClose: () => Navigator.of(ctx).pop(),
+              ),
+            ),
+          ),
+        ),
+      ).whenComplete(desktopScrollCtrl.dispose);
     }
   }
 
@@ -1433,7 +1441,7 @@ class _WorldMapTabState extends State<WorldMapTab> {
                       height: 64,
                       child: WonderCoverImage(
                         wonder: w,
-                        userPhotoUrl: eval.photos.isNotEmpty ? eval.photos.first.thumbnailUrl : null,
+                        userPhotoUrl: eval.resolvedCoverThumbUrl,
                         fallbackFlagSize: 24,
                       ),
                     ),
@@ -3250,7 +3258,7 @@ List<Marker> _buildWonderMapMarkers(
 ) {
   return wonders.map((eval) {
     final w = eval.wonder;
-    final userThumb = eval.photos.isNotEmpty ? eval.photos.first.thumbnailUrl : null;
+    final userThumb = eval.resolvedCoverThumbUrl;
     return Marker(
       point: LatLng(w.lat, w.lon),
       width: 66,

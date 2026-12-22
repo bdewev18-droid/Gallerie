@@ -1,6 +1,6 @@
 {
-  "version": "1.0.40",
-  "buildNumber": 41,
+  "version": "1.0.41",
+  "buildNumber": 42,
   "apkUrl": "https://github.com/bdewev18-droid/Gallerie/releases/latest/download/app-release.apk",
-  "releaseNotes": "v1.0.40 : Nouvelle rubrique 'Photos par personne' (Benjamin, Chloé, Emeline) en mode Galerie et Par jour (hors photos rejetées/supprimées) ; flux Nouveautés filtré à partir de décembre 2026 avec option pour masquer/réafficher une nouveauté pour tous."
+  "releaseNotes": "v1.0.41 : Vrai carrousel fluide dans la popin des merveilles (photo de présentation + photos perso, flèches, miniatures cliquables et choix de la photo de couverture) ; raccourcis clavier en mode diapo (←/→ naviguer, X rejeter, S à choisir/comparer, Q cœur) ; correction de la fermeture automatique du bandeau Annuler dans le flux."
 }

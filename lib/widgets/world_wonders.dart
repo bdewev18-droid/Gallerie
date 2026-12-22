@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -124,12 +125,16 @@ class WonderUserState {
   final String? assignedAlbumId;
   final bool albumUnlinked;
   final List<int> assignedPhotoIds;
+  final int? coverPhotoId;
+  final bool useDefaultCover;
 
   const WonderUserState({
     this.manualVisited = false,
     this.assignedAlbumId,
     this.albumUnlinked = false,
     this.assignedPhotoIds = const [],
+    this.coverPhotoId,
+    this.useDefaultCover = false,
   });
 
   WonderUserState copyWith({
@@ -138,12 +143,17 @@ class WonderUserState {
     bool clearAssignedAlbumId = false,
     bool? albumUnlinked,
     List<int>? assignedPhotoIds,
+    int? coverPhotoId,
+    bool clearCoverPhotoId = false,
+    bool? useDefaultCover,
   }) {
     return WonderUserState(
       manualVisited: manualVisited ?? this.manualVisited,
       assignedAlbumId: clearAssignedAlbumId ? null : (assignedAlbumId ?? this.assignedAlbumId),
       albumUnlinked: albumUnlinked ?? this.albumUnlinked,
       assignedPhotoIds: assignedPhotoIds ?? this.assignedPhotoIds,
+      coverPhotoId: clearCoverPhotoId ? null : (coverPhotoId ?? this.coverPhotoId),
+      useDefaultCover: useDefaultCover ?? this.useDefaultCover,
     );
   }
 
@@ -152,6 +162,8 @@ class WonderUserState {
         if (assignedAlbumId != null) 'assignedAlbumId': assignedAlbumId,
         if (albumUnlinked) 'albumUnlinked': true,
         if (assignedPhotoIds.isNotEmpty) 'assignedPhotoIds': assignedPhotoIds,
+        if (coverPhotoId != null) 'coverPhotoId': coverPhotoId,
+        if (useDefaultCover) 'useDefaultCover': true,
       };
 
   factory WonderUserState.fromJson(Map<String, dynamic> json) {
@@ -159,11 +171,15 @@ class WonderUserState {
     final parsedIds = rawIds is List
         ? rawIds.map((e) => e is int ? e : int.tryParse('$e')).whereType<int>().toList()
         : const <int>[];
+    final rawCover = json['coverPhotoId'];
+    final parsedCover = rawCover is int ? rawCover : (rawCover != null ? int.tryParse('$rawCover') : null);
     return WonderUserState(
       manualVisited: json['manualVisited'] as bool? ?? false,
       assignedAlbumId: json['assignedAlbumId'] as String?,
       albumUnlinked: json['albumUnlinked'] as bool? ?? false,
       assignedPhotoIds: parsedIds,
+      coverPhotoId: parsedCover,
+      useDefaultCover: json['useDefaultCover'] as bool? ?? false,
     );
   }
 }
@@ -176,6 +192,8 @@ class WonderEvaluation {
   final String? linkedAlbumName;
   final List<int> assignedPhotoIds;
   final List<WonderPhotoPreview> photos;
+  final int? coverPhotoId;
+  final bool useDefaultCover;
 
   const WonderEvaluation({
     required this.wonder,
@@ -185,7 +203,33 @@ class WonderEvaluation {
     this.linkedAlbumName,
     this.assignedPhotoIds = const [],
     this.photos = const [],
+    this.coverPhotoId,
+    this.useDefaultCover = false,
   });
+
+  WonderPhotoPreview? get resolvedCoverPhoto {
+    if (useDefaultCover || photos.isEmpty) return null;
+    if (coverPhotoId != null) {
+      for (final p in photos) {
+        if (p.id == coverPhotoId) return p;
+      }
+    }
+    return photos.first;
+  }
+
+  bool get isDefaultCoverActive => resolvedCoverPhoto == null;
+
+  String? get resolvedCoverUrl {
+    final p = resolvedCoverPhoto;
+    if (p == null) return null;
+    return p.largePreviewUrl ?? p.thumbnailUrl;
+  }
+
+  String? get resolvedCoverThumbUrl {
+    final p = resolvedCoverPhoto;
+    if (p == null) return null;
+    return p.thumbnailUrl ?? p.largePreviewUrl;
+  }
 }
 
 const List<WorldWonder> kWorldWonders = [
@@ -627,14 +671,52 @@ class WonderDetailSheet extends StatefulWidget {
   State<WonderDetailSheet> createState() => _WonderDetailSheetState();
 }
 
+class _CarouselScrollBehavior extends MaterialScrollBehavior {
+  const _CarouselScrollBehavior();
+
+  @override
+  Set<PointerDeviceKind> get dragDevices => {
+        PointerDeviceKind.touch,
+        PointerDeviceKind.mouse,
+        PointerDeviceKind.trackpad,
+        PointerDeviceKind.stylus,
+        PointerDeviceKind.unknown,
+      };
+}
+
+class _WonderCarouselSlide {
+  final bool isPresentation;
+  final WonderPhotoPreview? photo;
+
+  const _WonderCarouselSlide.presentation()
+      : isPresentation = true,
+        photo = null;
+
+  const _WonderCarouselSlide.userPhoto(WonderPhotoPreview this.photo)
+      : isPresentation = false;
+}
+
 class _WonderDetailSheetState extends State<WonderDetailSheet> {
-  final PageController _carouselCtrl = PageController(viewportFraction: 0.86);
+  final PageController _carouselCtrl = PageController(viewportFraction: 1.0);
   int _carouselIndex = 0;
 
   @override
   void dispose() {
     _carouselCtrl.dispose();
     super.dispose();
+  }
+
+  void _goToSlide(int index, int total) {
+    if (total <= 0) return;
+    final clamped = index.clamp(0, total - 1);
+    setState(() => _carouselIndex = clamped);
+    if (_carouselCtrl.hasClients) {
+      _carouselCtrl.animateToPage(
+        clamped,
+        duration: const Duration(milliseconds: 260),
+        curve: Curves.easeOutCubic,
+      );
+    }
   }
 
   Future<void> _pickAlbum() async {
@@ -704,6 +786,8 @@ class _WonderDetailSheetState extends State<WonderDetailSheet> {
           manualVisited: true,
           assignedAlbumId: picked.id,
           assignedPhotoIds: widget.evaluation.assignedPhotoIds,
+          coverPhotoId: widget.evaluation.coverPhotoId,
+          useDefaultCover: widget.evaluation.useDefaultCover,
         ),
       );
     }
@@ -737,9 +821,7 @@ class _WonderDetailSheetState extends State<WonderDetailSheet> {
                 width: double.infinity,
                 child: WonderCoverImage(
                   wonder: w,
-                  userPhotoUrl: eval.photos.isNotEmpty
-                      ? (eval.photos.first.largePreviewUrl ?? eval.photos.first.thumbnailUrl)
-                      : null,
+                  userPhotoUrl: eval.resolvedCoverUrl,
                   fallbackFlagSize: 56,
                 ),
               ),
@@ -906,6 +988,8 @@ class _WonderDetailSheetState extends State<WonderDetailSheet> {
                           assignedAlbumId: null,
                           albumUnlinked: true,
                           assignedPhotoIds: eval.assignedPhotoIds,
+                          coverPhotoId: eval.coverPhotoId,
+                          useDefaultCover: eval.useDefaultCover,
                         ),
                       ),
                       icon: const Icon(Icons.link_off_rounded, size: 17),
@@ -921,6 +1005,8 @@ class _WonderDetailSheetState extends State<WonderDetailSheet> {
                         assignedAlbumId: eval.linkedAlbumId,
                         albumUnlinked: eval.linkedAlbumId == null,
                         assignedPhotoIds: eval.assignedPhotoIds,
+                        coverPhotoId: eval.coverPhotoId,
+                        useDefaultCover: eval.useDefaultCover,
                       ),
                     ),
                     icon: Icon(
@@ -934,74 +1020,305 @@ class _WonderDetailSheetState extends State<WonderDetailSheet> {
                   ),
                 ],
               ),
-              if (eval.photos.isNotEmpty) ...[
-                const SizedBox(height: 18),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      'Vos photos (${eval.photos.length})',
-                      style: const TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
-                        color: Color(0xFF1E293B),
+              const SizedBox(height: 18),
+              Builder(
+                builder: (carouselCtx) {
+                  final slides = <_WonderCarouselSlide>[
+                    const _WonderCarouselSlide.presentation(),
+                    ...eval.photos.map(_WonderCarouselSlide.userPhoto),
+                  ];
+                  final safeIndex = _carouselIndex.clamp(0, slides.length - 1);
+                  final activeCoverPhotoId = eval.resolvedCoverPhoto?.id;
+
+                  bool isSlideCover(_WonderCarouselSlide slide) {
+                    if (slide.isPresentation) return eval.isDefaultCoverActive;
+                    return !eval.isDefaultCoverActive && slide.photo!.id == activeCoverPhotoId;
+                  }
+
+                  void setSlideAsCover(_WonderCarouselSlide slide) {
+                    if (slide.isPresentation) {
+                      widget.onUpdateState(
+                        WonderUserState(
+                          manualVisited: eval.isVisited,
+                          assignedAlbumId: eval.linkedAlbumId,
+                          albumUnlinked: eval.linkedAlbumId == null,
+                          assignedPhotoIds: eval.assignedPhotoIds,
+                          coverPhotoId: null,
+                          useDefaultCover: true,
+                        ),
+                      );
+                    } else {
+                      widget.onUpdateState(
+                        WonderUserState(
+                          manualVisited: eval.isVisited,
+                          assignedAlbumId: eval.linkedAlbumId,
+                          albumUnlinked: eval.linkedAlbumId == null,
+                          assignedPhotoIds: eval.assignedPhotoIds,
+                          coverPhotoId: slide.photo!.id,
+                          useDefaultCover: false,
+                        ),
+                      );
+                    }
+                  }
+
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            eval.photos.isEmpty
+                                ? 'Galerie (1 photo de présentation)'
+                                : 'Galerie (${slides.length} photos · ${eval.photos.length} perso)',
+                            style: const TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                              color: Color(0xFF1E293B),
+                            ),
+                          ),
+                          Text(
+                            '${safeIndex + 1} / ${slides.length}',
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: Color(0xFF64748B),
+                            ),
+                          ),
+                        ],
                       ),
-                    ),
-                    Text(
-                      '${_carouselIndex + 1} / ${eval.photos.length}',
-                      style: const TextStyle(fontSize: 11.5, color: Color(0xFF64748B)),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                SizedBox(
-                  height: 170,
-                  child: PageView.builder(
-                    controller: _carouselCtrl,
-                    itemCount: eval.photos.length,
-                    onPageChanged: (i) => setState(() => _carouselIndex = i),
-                    itemBuilder: (_, idx) {
-                      final p = eval.photos[idx];
-                      final url = p.largePreviewUrl ?? p.thumbnailUrl;
-                      final isManuallyAssigned = eval.assignedPhotoIds.contains(p.id);
-                      return Padding(
-                        padding: const EdgeInsets.only(right: 10),
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(14),
+                      const SizedBox(height: 10),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(14),
+                        child: SizedBox(
+                          height: 220,
+                          width: double.infinity,
                           child: Stack(
                             fit: StackFit.expand,
                             children: [
-                              Container(
-                                color: const Color(0xFFF1F5F9),
-                                child: url != null
-                                    ? Image.network(url, fit: BoxFit.cover)
-                                    : const Center(child: Icon(Icons.photo_outlined, size: 32, color: Color(0xFF94A3B8))),
-                              ),
-                              if (isManuallyAssigned)
-                                Positioned(
-                                  top: 8,
-                                  right: 8,
-                                  child: Material(
-                                    color: Colors.black.withValues(alpha: 0.55),
-                                    shape: const CircleBorder(),
-                                    child: InkWell(
-                                      customBorder: const CircleBorder(),
-                                      onTap: () {
-                                        final nextIds = eval.assignedPhotoIds.where((id) => id != p.id).toList();
-                                        widget.onUpdateState(
-                                          WonderUserState(
-                                            manualVisited: eval.isVisited,
-                                            assignedAlbumId: eval.linkedAlbumId,
-                                            assignedPhotoIds: nextIds,
-                                          ),
-                                        );
-                                      },
-                                      child: const Tooltip(
-                                        message: 'Retirer cette photo du carrousel',
-                                        child: Padding(
-                                          padding: EdgeInsets.all(5),
-                                          child: Icon(Icons.close_rounded, size: 15, color: Colors.white),
+                              ScrollConfiguration(
+                                behavior: const _CarouselScrollBehavior(),
+                                child: PageView.builder(
+                                  controller: _carouselCtrl,
+                                  itemCount: slides.length,
+                                  onPageChanged: (i) => setState(() => _carouselIndex = i),
+                                  itemBuilder: (_, idx) {
+                                    final slide = slides[idx];
+                                    final slideIsCover = isSlideCover(slide);
+                                    final userPhoto = slide.photo;
+                                    final isManuallyAssigned =
+                                        userPhoto != null && eval.assignedPhotoIds.contains(userPhoto.id);
+                                    final userUrl = userPhoto?.largePreviewUrl ?? userPhoto?.thumbnailUrl;
+
+                                    return Stack(
+                                      fit: StackFit.expand,
+                                      children: [
+                                        Container(
+                                          color: const Color(0xFFF1F5F9),
+                                          child: slide.isPresentation
+                                              ? WonderCoverImage(
+                                                  wonder: w,
+                                                  userPhotoUrl: null,
+                                                  fit: BoxFit.cover,
+                                                  fallbackFlagSize: 48,
+                                                )
+                                              : (userUrl != null
+                                                  ? Image.network(
+                                                      userUrl,
+                                                      fit: BoxFit.cover,
+                                                      errorBuilder: (_, __, ___) => const Center(
+                                                        child: Icon(
+                                                          Icons.broken_image_outlined,
+                                                          size: 32,
+                                                          color: Color(0xFF94A3B8),
+                                                        ),
+                                                      ),
+                                                    )
+                                                  : const Center(
+                                                      child: Icon(
+                                                        Icons.photo_outlined,
+                                                        size: 32,
+                                                        color: Color(0xFF94A3B8),
+                                                      ),
+                                                    )),
                                         ),
+                                        // Dégradé bas discret pour lisibilité des boutons
+                                        Positioned(
+                                          left: 0,
+                                          right: 0,
+                                          bottom: 0,
+                                          height: 64,
+                                          child: DecoratedBox(
+                                            decoration: BoxDecoration(
+                                              gradient: LinearGradient(
+                                                begin: Alignment.topCenter,
+                                                end: Alignment.bottomCenter,
+                                                colors: [
+                                                  Colors.transparent,
+                                                  Colors.black.withValues(alpha: 0.65),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                        // Badge type de photo en haut à gauche
+                                        Positioned(
+                                          top: 8,
+                                          left: 8,
+                                          child: Container(
+                                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                            decoration: BoxDecoration(
+                                              color: Colors.black.withValues(alpha: 0.55),
+                                              borderRadius: BorderRadius.circular(12),
+                                            ),
+                                            child: Text(
+                                              slide.isPresentation
+                                                  ? 'Photo de présentation'
+                                                  : (userPhoto!.captureDate.length >= 10
+                                                      ? userPhoto.captureDate.substring(0, 10)
+                                                      : 'Photo personnelle'),
+                                              style: const TextStyle(
+                                                color: Colors.white,
+                                                fontSize: 10.5,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                        // Bouton retirer si assignée manuellement
+                                        if (isManuallyAssigned)
+                                          Positioned(
+                                            top: 8,
+                                            right: 8,
+                                            child: Material(
+                                              color: Colors.black.withValues(alpha: 0.55),
+                                              shape: const CircleBorder(),
+                                              child: InkWell(
+                                                customBorder: const CircleBorder(),
+                                                onTap: () {
+                                                  final nextIds = eval.assignedPhotoIds
+                                                      .where((id) => id != userPhoto.id)
+                                                      .toList();
+                                                  final removedWasCover = eval.coverPhotoId == userPhoto.id;
+                                                  widget.onUpdateState(
+                                                    WonderUserState(
+                                                      manualVisited: eval.isVisited,
+                                                      assignedAlbumId: eval.linkedAlbumId,
+                                                      albumUnlinked: eval.linkedAlbumId == null,
+                                                      assignedPhotoIds: nextIds,
+                                                      coverPhotoId: removedWasCover ? null : eval.coverPhotoId,
+                                                      useDefaultCover: eval.useDefaultCover,
+                                                    ),
+                                                  );
+                                                  if (_carouselIndex >= slides.length - 1 && _carouselIndex > 0) {
+                                                    _goToSlide(_carouselIndex - 1, slides.length - 1);
+                                                  }
+                                                },
+                                                child: const Tooltip(
+                                                  message: 'Retirer cette photo du carrousel',
+                                                  child: Padding(
+                                                    padding: EdgeInsets.all(6),
+                                                    child: Icon(Icons.close_rounded, size: 15, color: Colors.white),
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        // Bouton / badge Couverture en bas à gauche
+                                        Positioned(
+                                          left: 10,
+                                          bottom: 10,
+                                          child: slideIsCover
+                                              ? Container(
+                                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                                                  decoration: BoxDecoration(
+                                                    color: const Color(0xFFF59E0B),
+                                                    borderRadius: BorderRadius.circular(20),
+                                                  ),
+                                                  child: const Row(
+                                                    mainAxisSize: MainAxisSize.min,
+                                                    children: [
+                                                      Icon(Icons.star_rounded, size: 14, color: Colors.white),
+                                                      SizedBox(width: 4),
+                                                      Text(
+                                                        'Couverture',
+                                                        style: TextStyle(
+                                                          color: Colors.white,
+                                                          fontSize: 11.5,
+                                                          fontWeight: FontWeight.w700,
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                )
+                                              : Material(
+                                                  color: Colors.black.withValues(alpha: 0.6),
+                                                  borderRadius: BorderRadius.circular(20),
+                                                  child: InkWell(
+                                                    borderRadius: BorderRadius.circular(20),
+                                                    onTap: () => setSlideAsCover(slide),
+                                                    child: const Padding(
+                                                      padding: EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                                                      child: Row(
+                                                        mainAxisSize: MainAxisSize.min,
+                                                        children: [
+                                                          Icon(Icons.star_outline_rounded, size: 14, color: Colors.white),
+                                                          SizedBox(width: 4),
+                                                          Text(
+                                                            'Définir en couverture',
+                                                            style: TextStyle(
+                                                              color: Colors.white,
+                                                              fontSize: 11.5,
+                                                              fontWeight: FontWeight.w600,
+                                                            ),
+                                                          ),
+                                                        ],
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ),
+                                        ),
+                                      ],
+                                    );
+                                  },
+                                ),
+                              ),
+                              // Flèche précédente
+                              if (slides.length > 1 && safeIndex > 0)
+                                Positioned(
+                                  left: 8,
+                                  top: 0,
+                                  bottom: 0,
+                                  child: Center(
+                                    child: Material(
+                                      color: Colors.black.withValues(alpha: 0.48),
+                                      shape: const CircleBorder(),
+                                      child: IconButton(
+                                        tooltip: 'Photo précédente',
+                                        constraints: const BoxConstraints.tightFor(width: 34, height: 34),
+                                        padding: EdgeInsets.zero,
+                                        icon: const Icon(Icons.chevron_left_rounded, color: Colors.white, size: 22),
+                                        onPressed: () => _goToSlide(safeIndex - 1, slides.length),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              // Flèche suivante
+                              if (slides.length > 1 && safeIndex < slides.length - 1)
+                                Positioned(
+                                  right: 8,
+                                  top: 0,
+                                  bottom: 0,
+                                  child: Center(
+                                    child: Material(
+                                      color: Colors.black.withValues(alpha: 0.48),
+                                      shape: const CircleBorder(),
+                                      child: IconButton(
+                                        tooltip: 'Photo suivante',
+                                        constraints: const BoxConstraints.tightFor(width: 34, height: 34),
+                                        padding: EdgeInsets.zero,
+                                        icon: const Icon(Icons.chevron_right_rounded, color: Colors.white, size: 22),
+                                        onPressed: () => _goToSlide(safeIndex + 1, slides.length),
                                       ),
                                     ),
                                   ),
@@ -1009,26 +1326,100 @@ class _WonderDetailSheetState extends State<WonderDetailSheet> {
                             ],
                           ),
                         ),
-                      );
-                    },
-                  ),
-                ),
-              ] else ...[
-                const SizedBox(height: 16),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFFFF7E8),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: const Color(0xFFF1E6D2)),
-                  ),
-                  child: const Text(
-                    'Aucune photo associée pour le moment. Associez un album, assignez une photo à cette merveille ou ajoutez des photos géotaguées pour remplir le carrousel.',
-                    style: TextStyle(fontSize: 12, color: Color(0xFF64748B)),
-                  ),
-                ),
-              ],
+                      ),
+                      // Bandeau de miniatures cliquables
+                      if (slides.length > 1) ...[
+                        const SizedBox(height: 10),
+                        SizedBox(
+                          height: 54,
+                          child: ListView.separated(
+                            scrollDirection: Axis.horizontal,
+                            itemCount: slides.length,
+                            separatorBuilder: (_, __) => const SizedBox(width: 8),
+                            itemBuilder: (_, idx) {
+                              final slide = slides[idx];
+                              final isCurrent = idx == safeIndex;
+                              final isCover = isSlideCover(slide);
+                              final thumbUrl = slide.photo?.thumbnailUrl ?? slide.photo?.largePreviewUrl;
+                              return InkWell(
+                                borderRadius: BorderRadius.circular(10),
+                                onTap: () => _goToSlide(idx, slides.length),
+                                child: AnimatedContainer(
+                                  duration: const Duration(milliseconds: 160),
+                                  width: 68,
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(
+                                      color: isCurrent ? const Color(0xFFF97316) : const Color(0xFFE2E8F0),
+                                      width: isCurrent ? 2.5 : 1.0,
+                                    ),
+                                  ),
+                                  child: ClipRRect(
+                                    borderRadius: BorderRadius.circular(8),
+                                    child: Stack(
+                                      fit: StackFit.expand,
+                                      children: [
+                                        if (slide.isPresentation)
+                                          WonderCoverImage(
+                                            wonder: w,
+                                            userPhotoUrl: null,
+                                            fit: BoxFit.cover,
+                                            fallbackFlagSize: 18,
+                                          )
+                                        else if (thumbUrl != null)
+                                          Image.network(
+                                            thumbUrl,
+                                            fit: BoxFit.cover,
+                                            errorBuilder: (_, __, ___) => const Icon(
+                                              Icons.photo_outlined,
+                                              size: 18,
+                                              color: Color(0xFF94A3B8),
+                                            ),
+                                          )
+                                        else
+                                          const Icon(Icons.photo_outlined, size: 18, color: Color(0xFF94A3B8)),
+                                        if (isCover)
+                                          Positioned(
+                                            top: 3,
+                                            right: 3,
+                                            child: Container(
+                                              padding: const EdgeInsets.all(2),
+                                              decoration: const BoxDecoration(
+                                                color: Color(0xFFF59E0B),
+                                                shape: BoxShape.circle,
+                                              ),
+                                              child: const Icon(Icons.star_rounded, size: 10, color: Colors.white),
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                      ],
+                      if (eval.photos.isEmpty) ...[
+                        const SizedBox(height: 12),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(11),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFFFF7E8),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: const Color(0xFFF1E6D2)),
+                          ),
+                          child: const Text(
+                            'Ajoutez vos propres photos en associant un album ou via la sélection multiple (« Merveille ») pour enrichir ce carrousel.',
+                            style: TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+                          ),
+                        ),
+                      ],
+                    ],
+                  );
+                },
+              ),
             ],
           ),
         ),
