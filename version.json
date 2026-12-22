@@ -1,6 +1,6 @@
 {
-  "version": "1.0.44",
-  "buildNumber": 45,
+  "version": "1.0.45",
+  "buildNumber": 46,
   "apkUrl": "https://github.com/bdewev18-droid/Gallerie/releases/latest/download/app-release.apk",
-  "releaseNotes": "v1.0.44 : Respect exact du format portrait/paysage dans l'éditeur photo ; rattrapage automatique des médias en corbeille vers la corbeille Google Drive ; nouveau sélecteur hiérarchique par niveaux (Thématiques / Années + dossiers/sous-dossiers) pour déplacer et archiver ; correction de l'affichage des voyages archivés dans le flux Nouveautés."
+  "releaseNotes": "v1.0.45 : Correctif critique de synchronisation Supabase — pagination automatique au-delà de 1 000 entrées sur toutes les tables (custom_albums, custom_photos, photo_overrides, photo_likes) pour ne plus jamais masquer les albums/voyages archivés, notes ou retouches récents."
 }

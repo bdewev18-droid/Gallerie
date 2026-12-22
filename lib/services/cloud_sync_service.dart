@@ -431,32 +431,70 @@ class CloudSyncService {
     return trimmed;
   }
 
+  /// Récupère toutes les lignes d'une table Supabase REST en paginant par tranches de 1000
+  /// (PostgREST tronque silencieusement à 1000 lignes sans header Range).
+  static Future<({bool tableReady, List<dynamic> rows})> _fetchAllRestRows(String url) async {
+    const int pageSize = 1000;
+    final allRows = <dynamic>[];
+    var headers = _headers;
+    int offset = 0;
+
+    while (true) {
+      final pagedHeaders = <String, String>{
+        ...headers,
+        'Range-Unit': 'items',
+        'Range': '$offset-${offset + pageSize - 1}',
+      };
+      var resp = await http
+          .get(Uri.parse(url), headers: pagedHeaders)
+          .timeout(const Duration(seconds: 15));
+
+      // Si le JWT de session était expiré (401), retenter automatiquement avec la clé publishable
+      if (resp.statusCode == 401 && headers != _anonHeaders) {
+        headers = _anonHeaders;
+        final retryHeaders = <String, String>{
+          ...headers,
+          'Range-Unit': 'items',
+          'Range': '$offset-${offset + pageSize - 1}',
+        };
+        resp = await http
+            .get(Uri.parse(url), headers: retryHeaders)
+            .timeout(const Duration(seconds: 15));
+      }
+
+      if (resp.statusCode == 416) {
+        // Fin exacte atteinte sur un multiple de 1000
+        break;
+      }
+      if (resp.statusCode == 404 || resp.statusCode == 401) {
+        return (tableReady: false, rows: const <dynamic>[]);
+      }
+      if (resp.statusCode != 200 && resp.statusCode != 206) {
+        break;
+      }
+
+      final page = jsonDecode(resp.body) as List<dynamic>;
+      allRows.addAll(page);
+      if (page.length < pageSize) {
+        break;
+      }
+      offset += pageSize;
+    }
+
+    return (tableReady: true, rows: allRows);
+  }
+
   /// Charge toutes les modifications collaboratives et les likes depuis Supabase
   static Future<CloudDeltaState> fetchCloudDeltas() async {
     try {
-      final albumsUri = Uri.parse('$supabaseUrl/rest/v1/custom_albums?select=*&order=created_at.asc');
-      final photosUri = Uri.parse('$supabaseUrl/rest/v1/custom_photos?select=*&order=created_at.desc');
-      final overridesUri = Uri.parse('$supabaseUrl/rest/v1/photo_overrides?select=*');
-      final likesUri = Uri.parse('$supabaseUrl/rest/v1/photo_likes?select=*&order=created_at.asc');
-
-      var results = await Future.wait([
-        http.get(albumsUri, headers: _headers).timeout(const Duration(seconds: 12)),
-        http.get(photosUri, headers: _headers).timeout(const Duration(seconds: 12)),
-        http.get(overridesUri, headers: _headers).timeout(const Duration(seconds: 12)),
-        http.get(likesUri, headers: _headers).timeout(const Duration(seconds: 12)),
+      final results = await Future.wait([
+        _fetchAllRestRows('$supabaseUrl/rest/v1/custom_albums?select=*&order=created_at.asc'),
+        _fetchAllRestRows('$supabaseUrl/rest/v1/custom_photos?select=*&order=created_at.desc'),
+        _fetchAllRestRows('$supabaseUrl/rest/v1/photo_overrides?select=*&order=photo_id.asc'),
+        _fetchAllRestRows('$supabaseUrl/rest/v1/photo_likes?select=*&order=created_at.asc'),
       ]);
 
-      // Si le JWT de session était expiré (401), retenter automatiquement avec la clé publishable
-      if (results[0].statusCode == 401) {
-        results = await Future.wait([
-          http.get(albumsUri, headers: _anonHeaders).timeout(const Duration(seconds: 12)),
-          http.get(photosUri, headers: _anonHeaders).timeout(const Duration(seconds: 12)),
-          http.get(overridesUri, headers: _anonHeaders).timeout(const Duration(seconds: 12)),
-          http.get(likesUri, headers: _anonHeaders).timeout(const Duration(seconds: 12)),
-        ]);
-      }
-
-      if (results[0].statusCode == 404 || results[0].statusCode == 401) {
+      if (!results[0].tableReady) {
         return const CloudDeltaState(
           customAlbums: [],
           customPhotos: [],
@@ -466,34 +504,26 @@ class CloudSyncService {
         );
       }
 
-      final customAlbums = <CustomAlbumRecord>[];
-      if (results[0].statusCode == 200) {
-        final list = jsonDecode(results[0].body) as List<dynamic>;
-        customAlbums.addAll(list.map((e) => CustomAlbumRecord.fromJson(e as Map<String, dynamic>)));
-      }
+      final customAlbums = results[0]
+          .rows
+          .map((e) => CustomAlbumRecord.fromJson(e as Map<String, dynamic>))
+          .toList();
 
-      final customPhotos = <CustomPhotoRecord>[];
-      if (results[1].statusCode == 200) {
-        final list = jsonDecode(results[1].body) as List<dynamic>;
-        customPhotos.addAll(list.map((e) => CustomPhotoRecord.fromJson(e as Map<String, dynamic>)));
-      }
+      final customPhotos = results[1]
+          .rows
+          .map((e) => CustomPhotoRecord.fromJson(e as Map<String, dynamic>))
+          .toList();
 
       final overrides = <int, PhotoOverrideRecord>{};
-      if (results[2].statusCode == 200) {
-        final list = jsonDecode(results[2].body) as List<dynamic>;
-        for (final item in list) {
-          final rec = PhotoOverrideRecord.fromJson(item as Map<String, dynamic>);
-          overrides[rec.photoId] = rec;
-        }
+      for (final item in results[2].rows) {
+        final rec = PhotoOverrideRecord.fromJson(item as Map<String, dynamic>);
+        overrides[rec.photoId] = rec;
       }
 
       final likesByPhoto = <int, List<PhotoLikeRecord>>{};
-      if (results[3].statusCode == 200) {
-        final list = jsonDecode(results[3].body) as List<dynamic>;
-        for (final item in list) {
-          final like = PhotoLikeRecord.fromJson(item as Map<String, dynamic>);
-          likesByPhoto.putIfAbsent(like.photoId, () => []).add(like);
-        }
+      for (final item in results[3].rows) {
+        final like = PhotoLikeRecord.fromJson(item as Map<String, dynamic>);
+        likesByPhoto.putIfAbsent(like.photoId, () => []).add(like);
       }
 
       return CloudDeltaState(
