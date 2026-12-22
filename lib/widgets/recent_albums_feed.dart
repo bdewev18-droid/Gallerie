@@ -1,6 +1,16 @@
 import 'package:flutter/material.dart';
 import '../services/notification_service.dart';
 
+/// Date de début du flux Nouveautés : 1er décembre 2026.
+final DateTime kNewsFeedStartDate = DateTime.utc(2026, 12, 1);
+
+/// Indique si une activité datée est éligible au flux Nouveautés (>= déc. 2026).
+bool isEligibleForNewsFeed(DateTime? createdAt, {DateTime? startDate}) {
+  if (createdAt == null) return false;
+  final cutoff = (startDate ?? kNewsFeedStartDate).toUtc();
+  return !createdAt.toUtc().isBefore(cutoff);
+}
+
 class RecentAlbumFeedItem {
   final String albumId;
   final String title;
@@ -27,15 +37,21 @@ class RecentAlbumFeedItem {
 
 class RecentAlbumsFeed extends StatefulWidget {
   final List<RecentAlbumFeedItem> items;
+  final List<RecentAlbumFeedItem> hiddenItems;
   final void Function(String albumId) onOpenAlbum;
   final void Function(String albumId)? onShareAlbum;
+  final void Function(String albumId)? onHideAlbum;
+  final void Function(String albumId)? onUnhideAlbum;
   final VoidCallback? onOpenPhotoSearch;
 
   const RecentAlbumsFeed({
     super.key,
     required this.items,
+    this.hiddenItems = const [],
     required this.onOpenAlbum,
     this.onShareAlbum,
+    this.onHideAlbum,
+    this.onUnhideAlbum,
     this.onOpenPhotoSearch,
   });
 
@@ -51,6 +67,78 @@ class _RecentAlbumsFeedState extends State<RecentAlbumsFeed> {
   void dispose() {
     _filterCtrl.dispose();
     super.dispose();
+  }
+
+  void _showHiddenItemsDialog(BuildContext context) {
+    showDialog<void>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: Row(
+          children: [
+            const Icon(Icons.visibility_off_rounded, size: 20, color: Color(0xFF64748B)),
+            const SizedBox(width: 8),
+            Text(
+              'Masqués du flux (${widget.hiddenItems.length})',
+              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Color(0xFF1E293B)),
+            ),
+          ],
+        ),
+        content: SizedBox(
+          width: 420,
+          child: ListView.separated(
+            shrinkWrap: true,
+            itemCount: widget.hiddenItems.length,
+            separatorBuilder: (_, __) => const Divider(height: 12),
+            itemBuilder: (_, i) {
+              final it = widget.hiddenItems[i];
+              return Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          it.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: Color(0xFF1E293B),
+                          ),
+                        ),
+                        if (it.createdAt != null)
+                          Text(
+                            NotificationService.formatRelativeTime(it.createdAt!),
+                            style: const TextStyle(fontSize: 11, color: Color(0xFF64748B)),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  TextButton.icon(
+                    onPressed: () {
+                      Navigator.of(dialogCtx).pop();
+                      widget.onUnhideAlbum?.call(it.albumId);
+                    },
+                    icon: const Icon(Icons.visibility_outlined, size: 16),
+                    label: const Text('Réafficher', style: TextStyle(fontSize: 12)),
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(),
+            child: const Text('Fermer'),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -102,6 +190,38 @@ class _RecentAlbumsFeedState extends State<RecentAlbumsFeed> {
                   ),
                 ),
               ),
+              if (widget.hiddenItems.isNotEmpty && widget.onUnhideAlbum != null) ...[
+                const SizedBox(width: 8),
+                Tooltip(
+                  message: 'Voir les nouveautés masquées',
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(12),
+                    onTap: () => _showHiddenItemsDialog(context),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF6EFE2),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.visibility_off_outlined, size: 16, color: Color(0xFF64748B)),
+                          const SizedBox(width: 4),
+                          Text(
+                            '${widget.hiddenItems.length}',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: Color(0xFF475569),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
               if (widget.onOpenPhotoSearch != null) ...[
                 const SizedBox(width: 8),
                 IconButton.filledTonal(
@@ -128,7 +248,7 @@ class _RecentAlbumsFeedState extends State<RecentAlbumsFeed> {
                         Icon(Icons.photo_album_outlined, size: 44, color: Color(0xFFCBD5E1)),
                         SizedBox(height: 10),
                         Text(
-                          'Aucun album trouvé dans le flux',
+                          'Aucune nouveauté depuis décembre 2026',
                           style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: Color(0xFF64748B)),
                         ),
                       ],
@@ -225,6 +345,12 @@ class _RecentAlbumsFeedState extends State<RecentAlbumsFeed> {
                                           tooltip: 'Partager cet album',
                                           icon: const Icon(Icons.share_rounded, size: 19, color: Color(0xFF7C3AED)),
                                           onPressed: () => widget.onShareAlbum!(item.albumId),
+                                        ),
+                                      if (widget.onHideAlbum != null)
+                                        IconButton(
+                                          tooltip: 'Masquer cette nouveauté pour tous',
+                                          icon: const Icon(Icons.visibility_off_outlined, size: 19, color: Color(0xFF64748B)),
+                                          onPressed: () => widget.onHideAlbum!(item.albumId),
                                         ),
                                     ],
                                   ),

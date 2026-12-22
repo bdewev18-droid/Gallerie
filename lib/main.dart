@@ -17,6 +17,7 @@ import 'widgets/album_hero_banner.dart';
 import 'widgets/compare_photos_screen.dart';
 import 'widgets/france_map.dart';
 import 'widgets/notifications_sheet.dart';
+import 'widgets/photos_by_person_tab.dart';
 import 'widgets/recent_albums_feed.dart';
 import 'widgets/share_dialog.dart';
 import 'widgets/upload_queue_banner.dart';
@@ -25,8 +26,8 @@ import 'widgets/viewer_management_screen.dart';
 import 'widgets/world_map_tab.dart';
 import 'widgets/world_wonders.dart';
 
-const int appBuildNumber = 40;
-const String appVersionLabel = "1.0.39";
+const int appBuildNumber = 41;
+const String appVersionLabel = "1.0.40";
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -330,10 +331,12 @@ class _HomeScreenState extends State<HomeScreen> {
   static const String _kRateMetaParentId = '__rate_meta__';
   static const String _kTrashMetaParentId = '__trash_meta__';
   static const String _kPurgeMetaParentId = '__purge_meta__';
+  static const String _kFeedHiddenMetaParentId = '__feed_hidden_meta__';
   static const String _kTripMetaParentId = '__trip_meta__';
   static const String _kActiveTripNodeId = '__active_trip__';
   static const String _kCollabTripAlbumId = 'collab_voyage_en_cours';
   final Map<String, int> _albumCoverPhotoIdById = {};
+  final Set<String> _hiddenFeedAlbumIds = {};
   Map<String, AlbumOrderConfig> _albumOrderById = {};
   List<AdminNotification> _adminNotifications = [];
   final Map<String, DateTime> _customAlbumCreatedAtById = {};
@@ -1161,6 +1164,17 @@ class _HomeScreenState extends State<HomeScreen> {
           final idStr = ca.id.startsWith('__purged__') ? ca.id.substring('__purged__'.length) : ca.id;
           final pid = int.tryParse(idStr);
           if (pid != null && !ca.isDeleted) _purgedPhotoIds.add(pid);
+          continue;
+        }
+        if (ca.parentId == _kFeedHiddenMetaParentId || ca.id.startsWith('__feed_hidden__')) {
+          final targetAlbumId = ca.id.startsWith('__feed_hidden__')
+              ? ca.id.substring('__feed_hidden__'.length)
+              : ca.id;
+          if (ca.isDeleted) {
+            _hiddenFeedAlbumIds.remove(targetAlbumId);
+          } else {
+            _hiddenFeedAlbumIds.add(targetAlbumId);
+          }
           continue;
         }
         if (ca.parentId == _kTrashMetaParentId || ca.id.startsWith('__trash__')) {
@@ -2296,16 +2310,60 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  List<RecentAlbumFeedItem> _buildRecentAlbumFeedItems({int? limit}) {
+  Future<void> _handleHideFeedAlbum(String albumId) async {
+    setState(() => _hiddenFeedAlbumIds.add(albumId));
+    await CloudSyncService.createCustomAlbum(
+      id: '__feed_hidden__$albumId',
+      name: 'hidden',
+      parentId: _kFeedHiddenMetaParentId,
+      isFolder: false,
+      isDeleted: false,
+    );
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    messenger?.hideCurrentSnackBar();
+    messenger?.showSnackBar(
+      SnackBar(
+        backgroundColor: const Color(0xFF0F172A),
+        content: const Text(
+          'Nouveauté masquée du flux pour tout le monde',
+          style: TextStyle(color: Colors.white),
+        ),
+        action: SnackBarAction(
+          label: 'Annuler',
+          textColor: const Color(0xFFFDBA74),
+          onPressed: () => _handleUnhideFeedAlbum(albumId),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _handleUnhideFeedAlbum(String albumId) async {
+    setState(() => _hiddenFeedAlbumIds.remove(albumId));
+    await CloudSyncService.createCustomAlbum(
+      id: '__feed_hidden__$albumId',
+      name: 'hidden',
+      parentId: _kFeedHiddenMetaParentId,
+      isFolder: false,
+      isDeleted: true,
+    );
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    messenger?.hideCurrentSnackBar();
+    messenger?.showSnackBar(
+      const SnackBar(
+        backgroundColor: Color(0xFF0F172A),
+        content: Text(
+          'Nouveauté réaffichée dans le flux',
+          style: TextStyle(color: Colors.white),
+        ),
+      ),
+    );
+  }
+
+  List<RecentAlbumFeedItem> _buildRecentAlbumFeedItems({int? limit, bool onlyHidden = false}) {
     final candidates = <AlbumNode>[];
     final seenIds = <String>{};
-
-    // 1. D'abord tous les albums créés depuis l'app (custom_albums), triés du plus récent au plus ancien
-    final customNodes = _customAlbumIds
-        .map((id) => _nodesById[id])
-        .whereType<AlbumNode>()
-        .where((n) => n.id != _kCollabTripAlbumId && n.id != _kYearsRootId && n.id != _kPhotosWrapperId)
-        .toList();
 
     DateTime? resolveDate(AlbumNode n) {
       final explicit = _customAlbumCreatedAtById[n.id];
@@ -2317,6 +2375,15 @@ class _HomeScreenState extends State<HomeScreen> {
       return null;
     }
 
+    // Albums créés/modifiés depuis décembre 2026 uniquement, triés du plus récent au plus ancien
+    final customNodes = _customAlbumIds
+        .map((id) => _nodesById[id])
+        .whereType<AlbumNode>()
+        .where((n) => n.id != _kCollabTripAlbumId && n.id != _kYearsRootId && n.id != _kPhotosWrapperId)
+        .where((n) => isEligibleForNewsFeed(resolveDate(n)))
+        .where((n) => onlyHidden ? _hiddenFeedAlbumIds.contains(n.id) : !_hiddenFeedAlbumIds.contains(n.id))
+        .toList();
+
     customNodes.sort((a, b) {
       final da = resolveDate(a);
       final db = resolveDate(b);
@@ -2327,18 +2394,6 @@ class _HomeScreenState extends State<HomeScreen> {
     });
 
     for (final n in customNodes) {
-      if (seenIds.add(n.id)) candidates.add(n);
-    }
-
-    // 2. Compléter avec les albums non-dossiers ayant des photos (les plus récents par nom/année)
-    final catalogAlbums = _nodesById.values
-        .where((n) => !n.isFolder && !seenIds.contains(n.id) && (n.totalCount + n.totalVideoCount) > 0)
-        .toList()
-      ..sort((a, b) => b.name.toLowerCase().compareTo(a.name.toLowerCase()));
-
-    for (final n in catalogAlbums) {
-      if (limit != null && candidates.length >= limit) break;
-      if (candidates.length >= 30) break;
       if (seenIds.add(n.id)) candidates.add(n);
     }
 
@@ -3349,6 +3404,14 @@ class _HomeScreenState extends State<HomeScreen> {
                   selectedIcon: Icons.dynamic_feed_rounded,
                   label: "Nouveautés",
                 ),
+                _buildDesktopNavItem(
+                  index: 4,
+                  activeIndex: activeNavIndex,
+                  icon: Icons.people_outline_rounded,
+                  selectedIcon: Icons.people_rounded,
+                  label: "Par personne",
+                  badge: "${_countPhotosByAdmins(videosOnly: isVideos)}",
+                ),
                 const Spacer(),
                 Container(
                   margin: const EdgeInsets.all(12),
@@ -3368,12 +3431,13 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           Expanded(
             child: IndexedStack(
-              index: _currentIndex.clamp(0, 3),
+              index: _currentIndex.clamp(0, 4),
               children: [
                 _buildWorldMapTab(videosOnly: isVideos),
                 _buildAlbumsTab(),
                 _buildPhotoYearsTab(),
                 _buildSearchTab(),
+                _buildPhotosByPersonTab(videosOnly: isVideos),
               ],
             ),
           ),
@@ -3482,16 +3546,17 @@ class _HomeScreenState extends State<HomeScreen> {
         ],
       ),
       body: IndexedStack(
-        index: _currentIndex.clamp(0, 3),
+        index: _currentIndex.clamp(0, 4),
         children: [
           _buildWorldMapTab(videosOnly: isVideos),
           _buildAlbumsTab(),
           _buildPhotoYearsTab(),
           _buildSearchTab(),
+          _buildPhotosByPersonTab(videosOnly: isVideos),
         ],
       ),
       bottomNavigationBar: NavigationBar(
-        selectedIndex: _currentIndex.clamp(0, 3),
+        selectedIndex: _currentIndex.clamp(0, 4),
         onDestinationSelected: (idx) => setState(() => _currentIndex = idx),
         backgroundColor: const Color(0xFFFFFFFF),
         indicatorColor: const Color(0xFFF97316).withValues(alpha: 0.2),
@@ -3515,6 +3580,11 @@ class _HomeScreenState extends State<HomeScreen> {
             icon: Icon(Icons.dynamic_feed_outlined),
             selectedIcon: Icon(Icons.dynamic_feed_rounded, color: Color(0xFFF97316)),
             label: "Nouveautés",
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.people_outline_rounded),
+            selectedIcon: Icon(Icons.people_rounded, color: Color(0xFFF97316)),
+            label: "Personnes",
           ),
         ],
       ),
@@ -5532,8 +5602,10 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Widget _buildSearchTab() {
     final feedItems = _buildRecentAlbumFeedItems();
+    final hiddenItems = _buildRecentAlbumFeedItems(onlyHidden: true);
     return RecentAlbumsFeed(
       items: feedItems,
+      hiddenItems: hiddenItems,
       onOpenAlbum: (albumId) {
         final node = _nodesById[albumId];
         if (node != null) _openPhotosForNode(node);
@@ -5542,6 +5614,8 @@ class _HomeScreenState extends State<HomeScreen> {
         final node = _nodesById[albumId];
         if (node != null) _openShareDialogForAlbum(node);
       },
+      onHideAlbum: _handleHideFeedAlbum,
+      onUnhideAlbum: _handleUnhideFeedAlbum,
       onOpenPhotoSearch: () {
         Navigator.of(context).push(
           MaterialPageRoute(
@@ -5565,6 +5639,125 @@ class _HomeScreenState extends State<HomeScreen> {
                 onAssignWonder: _promptAssignPhotoToWonder,
                 onBulkAssignWonder: _promptBulkAssignPhotosToWonder,
               ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  bool _isPhotoConserved(PhotoItem p) {
+    if (_trashedAtByPhotoId.containsKey(p.id) || _purgedPhotoIds.contains(p.id)) {
+      return false;
+    }
+    final status = _ratingsByPhotoId[p.id]?.status ?? PhotoFlagStatus.neutral;
+    return status != PhotoFlagStatus.reject;
+  }
+
+  int _countPhotosByAdmins({bool videosOnly = false}) {
+    final contributors = buildAdminContributors(
+      _shareState.adminsList,
+      currentUserEmail: _auth.email,
+      currentUserName: _auth.shortLabel,
+    );
+    if (contributors.isEmpty) return 0;
+    final pool = videosOnly ? _videosOnly : _photosOnly;
+    int count = 0;
+    for (final p in pool) {
+      if (!_isPhotoConserved(p)) continue;
+      if (contributors.any(
+        (c) => doesPhotoBelongToPerson(
+          addedByEmail: p.addedByEmail,
+          addedByName: p.addedByName,
+          person: c,
+        ),
+      )) {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  Widget _buildPhotosByPersonTab({required bool videosOnly}) {
+    final contributors = buildAdminContributors(
+      _shareState.adminsList,
+      currentUserEmail: _auth.email,
+      currentUserName: _auth.shortLabel,
+    );
+    final pool = videosOnly ? _videosOnly : _photosOnly;
+    final photosByPersonId = <String, List<PhotoItem>>{
+      for (final c in contributors) c.id: <PhotoItem>[],
+    };
+    for (final p in pool) {
+      if (!_isPhotoConserved(p)) continue;
+      for (final c in contributors) {
+        if (doesPhotoBelongToPerson(
+          addedByEmail: p.addedByEmail,
+          addedByName: p.addedByName,
+          person: c,
+        )) {
+          photosByPersonId[c.id]!.add(p);
+          break;
+        }
+      }
+    }
+    for (final list in photosByPersonId.values) {
+      list.sort((a, b) {
+        final cmp = b.captureDate.compareTo(a.captureDate);
+        if (cmp != 0) return cmp;
+        return b.id.compareTo(a.id);
+      });
+    }
+
+    return PhotosByPersonTab<PhotoItem>(
+      contributors: contributors,
+      photosByPersonId: photosByPersonId,
+      initialSelectedPersonId: _auth.email?.trim().toLowerCase(),
+      isVideoMode: videosOnly,
+      getDayKey: (p) => extractPhotoDayKey(
+        captureDate: p.captureDate,
+        dateFolder: p.dateFolder,
+        year: p.year,
+      ),
+      getThumbnailUrl: (p) => p.thumbnailUrl,
+      isVideo: (p) => p.isVideo,
+      galleryBuilder: (ctx, personPhotos, person) => PhotoGridBody(
+        photos: personPhotos,
+        nodesById: _nodesById,
+        gdriveUrl: _gdriveUrl,
+        likesByPhotoId: _likesByPhotoId,
+        ratingsByPhotoId: _ratingsByPhotoId,
+        currentUserEmail: _auth.email,
+        onToggleLike: _handleTogglePhotoLike,
+        onUpdateRating: _handleUpdatePhotoRating,
+        onAssignAlbum: _handleAssignAlbumToPhoto,
+        onDeletePhoto: _handleDeletePhoto,
+        onBulkAssignAlbum: _handleBulkAssignAlbumToPhotos,
+        onBulkDeletePhotos: _handleBulkDeletePhotos,
+        onSharePhoto: _openShareDialogForPhoto,
+        getAssignedWondersForPhoto: _getAssignedWondersForPhoto,
+        onAssignWonder: _promptAssignPhotoToWonder,
+        onBulkAssignWonder: _promptBulkAssignPhotosToWonder,
+      ),
+      onOpenPhoto: (photo, allPersonPhotos) {
+        final idx = allPersonPhotos.indexWhere((p) => p.id == photo.id);
+        Navigator.of(context).push(
+          PageRouteBuilder<void>(
+            opaque: false,
+            barrierColor: Colors.black.withValues(alpha: 0.96),
+            pageBuilder: (_, __, ___) => _FullScreenPhotoViewer(
+              photos: allPersonPhotos,
+              initialIndex: idx < 0 ? 0 : idx,
+              defaultGdriveUrl: _gdriveUrl,
+              onLaunchDrive: (ctx, url) => _openUrl(url),
+              likesByPhotoId: _likesByPhotoId,
+              ratingsByPhotoId: _ratingsByPhotoId,
+              currentUserEmail: _auth.email,
+              onToggleLike: _handleTogglePhotoLike,
+              onUpdateRating: _handleUpdatePhotoRating,
+              onSharePhoto: _openShareDialogForPhoto,
+              getAssignedWondersForPhoto: _getAssignedWondersForPhoto,
+              onAssignWonder: _promptAssignPhotoToWonder,
             ),
           ),
         );

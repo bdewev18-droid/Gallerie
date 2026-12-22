@@ -1,6 +1,6 @@
 {
-  "version": "1.0.39",
-  "buildNumber": 40,
+  "version": "1.0.40",
+  "buildNumber": 41,
   "apkUrl": "https://github.com/bdewev18-droid/Gallerie/releases/latest/download/app-release.apk",
-  "releaseNotes": "v1.0.39 : Images de présentation intégrées pour les 21 merveilles du monde sans album/photo liée, et assignation en sélection multiple de photos vers une merveille (galerie, albums, recherche, carte et album en cours)."
+  "releaseNotes": "v1.0.40 : Nouvelle rubrique 'Photos par personne' (Benjamin, Chloé, Emeline) en mode Galerie et Par jour (hors photos rejetées/supprimées) ; flux Nouveautés filtré à partir de décembre 2026 avec option pour masquer/réafficher une nouveauté pour tous."
 }
