@@ -1,6 +1,6 @@
 {
-  "version": "1.0.45",
-  "buildNumber": 46,
+  "version": "1.0.46",
+  "buildNumber": 47,
   "apkUrl": "https://github.com/bdewev18-droid/Gallerie/releases/latest/download/app-release.apk",
-  "releaseNotes": "v1.0.45 : Correctif critique de synchronisation Supabase — pagination automatique au-delà de 1 000 entrées sur toutes les tables (custom_albums, custom_photos, photo_overrides, photo_likes) pour ne plus jamais masquer les albums/voyages archivés, notes ou retouches récents."
+  "releaseNotes": "v1.0.46 : Nouvelle page d'accueil en grille 2×2 (Photos, Vidéos, Album du moment, Mes photos) libérant la barre de navigation (4 onglets) ; notifications automatiquement marquées lues à la visualisation (HP, cloche ou ouverture de l'album) avec action « Marquer comme non lu » ; correction de la conservation de l'auteur (Emeline, Chloé, Benjamin) lors du déplacement/archivage des albums."
 }

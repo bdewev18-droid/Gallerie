@@ -49,6 +49,25 @@ class AdminNotification {
     );
   }
 
+  AdminNotification markUnreadBy(String email) {
+    final norm = email.trim().toLowerCase();
+    final next = readByEmails
+        .map((e) => e.trim().toLowerCase())
+        .where((e) => e.isNotEmpty && e != norm)
+        .toSet()
+        .toList();
+    return AdminNotification(
+      id: id,
+      albumId: albumId,
+      albumName: albumName,
+      isFolder: isFolder,
+      createdByEmail: createdByEmail,
+      createdByName: createdByName,
+      createdAt: createdAt,
+      readByEmails: next,
+    );
+  }
+
   Map<String, dynamic> toJson() => {
         'id': id,
         'albumId': albumId,

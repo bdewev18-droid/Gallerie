@@ -41,6 +41,11 @@ void main() {
       final afterRead = notif.markReadBy('bdewev18@gmail.com');
       expect(afterRead.isUnreadFor('bdewev18@gmail.com'), isFalse);
       expect(afterRead.isUnreadFor('emeline.dewevre@gmail.com'), isTrue);
+
+      // Marking back as unread restores unread state for Benjamin only
+      final afterUnread = afterRead.markUnreadBy('bdewev18@gmail.com');
+      expect(afterUnread.isUnreadFor('bdewev18@gmail.com'), isTrue);
+      expect(afterUnread.isUnreadFor('emeline.dewevre@gmail.com'), isTrue);
     });
   });
 }

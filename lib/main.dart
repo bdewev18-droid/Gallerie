@@ -29,8 +29,8 @@ import 'widgets/viewer_management_screen.dart';
 import 'widgets/world_map_tab.dart';
 import 'widgets/world_wonders.dart';
 
-const int appBuildNumber = 46;
-const String appVersionLabel = "1.0.45";
+const int appBuildNumber = 47;
+const String appVersionLabel = "1.0.46";
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -1392,7 +1392,11 @@ class _HomeScreenState extends State<HomeScreen> {
             cameraModel: p.cameraModel,
             country: p.country,
             city: p.city,
+            latitude: p.latitude,
+            longitude: p.longitude,
             albums: albumSet.toList(),
+            addedByName: p.addedByName,
+            addedByEmail: p.addedByEmail,
           ),
         );
       }
@@ -2291,6 +2295,36 @@ class _HomeScreenState extends State<HomeScreen> {
     await NotificationService.saveNotification(updated);
   }
 
+  Future<void> _markNotificationUnread(AdminNotification notif) async {
+    final email = _auth.email;
+    if (email == null || email.isEmpty) return;
+    final updated = notif.markUnreadBy(email);
+    setState(() {
+      _dismissedNotifBanner = false;
+      _adminNotifications = _adminNotifications.map((n) => n.id == notif.id ? updated : n).toList();
+    });
+    await NotificationService.saveNotification(updated);
+  }
+
+  Future<void> _markAlbumNotificationsRead(String albumId) async {
+    final email = _auth.email;
+    if (email == null || email.isEmpty) return;
+    final matching = _adminNotifications
+        .where((n) => n.albumId == albumId && n.isUnreadFor(email))
+        .toList();
+    if (matching.isEmpty) return;
+    final nextList = _adminNotifications.map((n) {
+      if (n.albumId == albumId && n.isUnreadFor(email)) {
+        return n.markReadBy(email);
+      }
+      return n;
+    }).toList();
+    setState(() => _adminNotifications = nextList);
+    for (final n in matching) {
+      await NotificationService.saveNotification(n.markReadBy(email));
+    }
+  }
+
   Future<void> _markAllNotificationsRead() async {
     final email = _auth.email;
     if (email == null || email.isEmpty) return;
@@ -2303,13 +2337,21 @@ class _HomeScreenState extends State<HomeScreen> {
       }
       return n;
     }).toList();
-    setState(() => _adminNotifications = nextList);
+    setState(() {
+      _dismissedNotifBanner = true;
+      _adminNotifications = nextList;
+    });
     for (final n in toSave) {
       await NotificationService.saveNotification(n);
     }
   }
 
   void _openNotificationsSheet() {
+    // Dès l'ouverture du panneau de notifications, on marque tout comme lu pour effacer le badge rouge.
+    // L'utilisateur peut ensuite marquer une notification spécifique comme « non lue » s'il le souhaite.
+    if (_unreadAdminNotifs.isNotEmpty) {
+      _markAllNotificationsRead();
+    }
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -2334,6 +2376,7 @@ class _HomeScreenState extends State<HomeScreen> {
             _openPhotosForNode(node);
           }
         },
+        onMarkUnread: _markNotificationUnread,
         onMarkAllRead: _markAllNotificationsRead,
       ),
     );
@@ -2820,7 +2863,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         borderRadius: BorderRadius.circular(14),
                         onTap: () async {
                           final first = unreadNotifs.first;
-                          await _markNotificationRead(first);
+                          await _markAllNotificationsRead();
                           final node = _nodesById[first.albumId];
                           if (node != null && mounted) {
                             _openPhotosForNode(node);
@@ -2847,11 +2890,11 @@ class _HomeScreenState extends State<HomeScreen> {
                                 ),
                               ),
                               IconButton(
-                                tooltip: 'Fermer',
+                                tooltip: 'Fermer et marquer comme lu',
                                 constraints: const BoxConstraints(),
                                 padding: const EdgeInsets.all(4),
                                 icon: const Icon(Icons.close_rounded, size: 17, color: Color(0xFF9A3412)),
-                                onPressed: () => setState(() => _dismissedNotifBanner = true),
+                                onPressed: _markAllNotificationsRead,
                               ),
                             ],
                           ),
@@ -3210,49 +3253,72 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                   const SizedBox(height: 10),
 
-                  // 1. Galerie Photos
-                  _buildPreHomeModeCard(
-                    icon: Icons.photo_camera_rounded,
-                    badgeIcon: Icons.favorite_rounded,
-                    color: const Color(0xFFF97316),
-                    gradientColors: const [Color(0xFFF97316), Color(0xFFFBBF24)],
-                    title: 'Galerie Photos',
-                    subtitle: '${_photosOnly.length} photos · Carte, Thématiques, Années & Flux',
-                    onTap: () => setState(() {
-                      _mediaMode = 0;
-                      _currentIndex = 0;
-                      _showPreHome = false;
-                    }),
+                  // Grille 2x2 : Photos / Vidéos / Album du moment / Mes photos
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _buildPreHomeGridCard(
+                          icon: Icons.photo_camera_rounded,
+                          badgeIcon: Icons.favorite_rounded,
+                          color: const Color(0xFFF97316),
+                          gradientColors: const [Color(0xFFF97316), Color(0xFFFBBF24)],
+                          title: 'Photos',
+                          subtitle: '${_photosOnly.length} photos',
+                          onTap: () => setState(() {
+                            _mediaMode = 0;
+                            _currentIndex = 0;
+                            _showPreHome = false;
+                          }),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: _buildPreHomeGridCard(
+                          icon: Icons.videocam_rounded,
+                          badgeIcon: Icons.play_arrow_rounded,
+                          color: const Color(0xFF0EA5E9),
+                          gradientColors: const [Color(0xFF0284C7), Color(0xFF22D3EE)],
+                          title: 'Vidéos',
+                          subtitle: '${_videosOnly.length} vidéos',
+                          onTap: () => setState(() {
+                            _mediaMode = 1;
+                            _currentIndex = 0;
+                            _showPreHome = false;
+                          }),
+                        ),
+                      ),
+                    ],
                   ),
                   const SizedBox(height: 10),
-
-                  // 2. Films & Vidéos
-                  _buildPreHomeModeCard(
-                    icon: Icons.videocam_rounded,
-                    badgeIcon: Icons.play_arrow_rounded,
-                    color: const Color(0xFF0EA5E9),
-                    gradientColors: const [Color(0xFF0284C7), Color(0xFF22D3EE)],
-                    title: 'Films & Vidéos',
-                    subtitle: '${_videosOnly.length} vidéos · Souvenirs filmés de la famille',
-                    onTap: () => setState(() {
-                      _mediaMode = 1;
-                      _currentIndex = 0;
-                      _showPreHome = false;
-                    }),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _buildPreHomeGridCard(
+                          icon: Icons.auto_stories_rounded,
+                          badgeIcon: Icons.group_rounded,
+                          color: const Color(0xFF10B981),
+                          gradientColors: const [Color(0xFF059669), Color(0xFF34D399)],
+                          title: 'Album du moment',
+                          subtitle: _activeTrip != null
+                              ? '${_activeTrip!.countryFlag} ${_activeTrip!.title} ($collabCount)'
+                              : 'Créer un album partagé',
+                          onTap: _openCollaborativeTripAlbum,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: _buildPreHomeGridCard(
+                          icon: Icons.people_rounded,
+                          badgeIcon: Icons.photo_library_rounded,
+                          color: const Color(0xFF8B5CF6),
+                          gradientColors: const [Color(0xFF7C3AED), Color(0xFFA78BFA)],
+                          title: 'Mes photos',
+                          subtitle: '${_countPhotosByAdmins()} · Par personne',
+                          onTap: _openPhotosByPersonScreen,
+                        ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 10),
-
-                  // 3. Créer un album collaboratif (uniquement s'il n'y a pas déjà un album en cours mis en avant)
-                  if (_activeTrip == null)
-                    _buildPreHomeModeCard(
-                      icon: Icons.auto_stories_rounded,
-                      badgeIcon: Icons.group_rounded,
-                      color: const Color(0xFF10B981),
-                      gradientColors: const [Color(0xFF059669), Color(0xFF34D399)],
-                      title: 'Album collaboratif en cours',
-                      subtitle: 'Créer un album partagé pour un événement ou séjour',
-                      onTap: _openCollaborativeTripAlbum,
-                    ),
                 ],
               ),
             ),
@@ -3262,7 +3328,25 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _buildPreHomeModeCard({
+  void _openPhotosByPersonScreen() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => Scaffold(
+          backgroundColor: const Color(0xFFFFFBF2),
+          appBar: AppBar(
+            backgroundColor: Colors.white,
+            title: const Text(
+              'Mes photos · Par personne',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Color(0xFF1E293B)),
+            ),
+          ),
+          body: _buildPhotosByPersonTab(videosOnly: false),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPreHomeGridCard({
     required IconData icon,
     required IconData badgeIcon,
     required Color color,
@@ -3274,81 +3358,90 @@ class _HomeScreenState extends State<HomeScreen> {
     return Material(
       color: Colors.white,
       elevation: 2,
-      shadowColor: color.withValues(alpha: 0.18),
-      borderRadius: BorderRadius.circular(20),
+      shadowColor: color.withValues(alpha: 0.16),
+      borderRadius: BorderRadius.circular(18),
       child: InkWell(
-        borderRadius: BorderRadius.circular(20),
+        borderRadius: BorderRadius.circular(18),
         onTap: onTap,
         child: Container(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: color.withValues(alpha: 0.28), width: 1.3),
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: color.withValues(alpha: 0.22)),
           ),
-          child: Row(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Stack(
-                clipBehavior: Clip.none,
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Container(
-                    width: 54,
-                    height: 54,
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        colors: gradientColors,
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                      ),
-                      borderRadius: BorderRadius.circular(16),
-                      boxShadow: [
-                        BoxShadow(
-                          color: color.withValues(alpha: 0.3),
-                          blurRadius: 8,
-                          offset: const Offset(0, 4),
+                  Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      Container(
+                        width: 44,
+                        height: 44,
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                            colors: gradientColors,
+                          ),
+                          borderRadius: BorderRadius.circular(13),
                         ),
-                      ],
-                    ),
-                    child: Icon(icon, color: Colors.white, size: 28),
-                  ),
-                  Positioned(
-                    right: -5,
-                    bottom: -5,
-                    child: Container(
-                      padding: const EdgeInsets.all(4),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        shape: BoxShape.circle,
-                        border: Border.all(color: color.withValues(alpha: 0.4)),
+                        child: Icon(icon, color: Colors.white, size: 22),
                       ),
-                      child: Icon(badgeIcon, size: 12, color: color),
+                      Positioned(
+                        right: -4,
+                        bottom: -4,
+                        child: Container(
+                          padding: const EdgeInsets.all(3),
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            shape: BoxShape.circle,
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withValues(alpha: 0.12),
+                                blurRadius: 4,
+                              ),
+                            ],
+                          ),
+                          child: Icon(badgeIcon, size: 11, color: color),
+                        ),
+                      ),
+                    ],
+                  ),
+                  Container(
+                    padding: const EdgeInsets.all(6),
+                    decoration: BoxDecoration(
+                      color: color.withValues(alpha: 0.10),
+                      shape: BoxShape.circle,
                     ),
+                    child: Icon(Icons.arrow_forward_rounded, size: 15, color: color),
                   ),
                 ],
               ),
-              const SizedBox(width: 16),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: Color(0xFF1E293B)),
-                    ),
-                    const SizedBox(height: 3),
-                    Text(
-                      subtitle,
-                      style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
-                    ),
-                  ],
+              const SizedBox(height: 12),
+              Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 14.5,
+                  fontWeight: FontWeight.w800,
+                  color: Color(0xFF1E293B),
                 ),
               ),
-              Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: color.withValues(alpha: 0.1),
-                  shape: BoxShape.circle,
+              const SizedBox(height: 2),
+              Text(
+                subtitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 11.5,
+                  color: Color(0xFF64748B),
+                  fontWeight: FontWeight.w500,
                 ),
-                child: Icon(Icons.arrow_forward_rounded, size: 18, color: color),
               ),
             ],
           ),
@@ -3485,14 +3578,6 @@ class _HomeScreenState extends State<HomeScreen> {
                   selectedIcon: Icons.dynamic_feed_rounded,
                   label: "Nouveautés",
                 ),
-                _buildDesktopNavItem(
-                  index: 4,
-                  activeIndex: activeNavIndex,
-                  icon: Icons.people_outline_rounded,
-                  selectedIcon: Icons.people_rounded,
-                  label: "Par personne",
-                  badge: "${_countPhotosByAdmins(videosOnly: isVideos)}",
-                ),
                 const Spacer(),
                 Container(
                   margin: const EdgeInsets.all(12),
@@ -3512,13 +3597,12 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           Expanded(
             child: IndexedStack(
-              index: _currentIndex.clamp(0, 4),
+              index: _currentIndex.clamp(0, 3),
               children: [
                 _buildWorldMapTab(videosOnly: isVideos),
                 _buildAlbumsTab(),
                 _buildPhotoYearsTab(),
                 _buildSearchTab(),
-                _buildPhotosByPersonTab(videosOnly: isVideos),
               ],
             ),
           ),
@@ -3627,17 +3711,16 @@ class _HomeScreenState extends State<HomeScreen> {
         ],
       ),
       body: IndexedStack(
-        index: _currentIndex.clamp(0, 4),
+        index: _currentIndex.clamp(0, 3),
         children: [
           _buildWorldMapTab(videosOnly: isVideos),
           _buildAlbumsTab(),
           _buildPhotoYearsTab(),
           _buildSearchTab(),
-          _buildPhotosByPersonTab(videosOnly: isVideos),
         ],
       ),
       bottomNavigationBar: NavigationBar(
-        selectedIndex: _currentIndex.clamp(0, 4),
+        selectedIndex: _currentIndex.clamp(0, 3),
         onDestinationSelected: (idx) => setState(() => _currentIndex = idx),
         backgroundColor: const Color(0xFFFFFFFF),
         indicatorColor: const Color(0xFFF97316).withValues(alpha: 0.2),
@@ -3661,11 +3744,6 @@ class _HomeScreenState extends State<HomeScreen> {
             icon: Icon(Icons.dynamic_feed_outlined),
             selectedIcon: Icon(Icons.dynamic_feed_rounded, color: Color(0xFFF97316)),
             label: "Nouveautés",
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.people_outline_rounded),
-            selectedIcon: Icon(Icons.people_rounded, color: Color(0xFFF97316)),
-            label: "Personnes",
           ),
         ],
       ),
@@ -5035,6 +5113,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _openPhotosForNode(AlbumNode node) {
+    _markAlbumNotificationsRead(node.id);
     final targetIds = node.isFolder ? _getAllDescendantAlbumIds(node.id) : {node.id};
     final pool = _mediaMode == 1 ? _videosOnly : _photosOnly;
     final albumPhotos = pool.where((p) => p.albums.any((aId) => targetIds.contains(aId))).toList();

@@ -6,6 +6,7 @@ class NotificationsSheet extends StatelessWidget {
   final String? currentUserEmail;
   final String? Function(String albumId) resolveAlbumCoverUrl;
   final Future<void> Function(AdminNotification notif) onTapNotification;
+  final Future<void> Function(AdminNotification notif)? onMarkUnread;
   final Future<void> Function() onMarkAllRead;
 
   const NotificationsSheet({
@@ -14,6 +15,7 @@ class NotificationsSheet extends StatelessWidget {
     required this.currentUserEmail,
     required this.resolveAlbumCoverUrl,
     required this.onTapNotification,
+    this.onMarkUnread,
     required this.onMarkAllRead,
   });
 
@@ -182,6 +184,21 @@ class NotificationsSheet extends StatelessWidget {
                                     color: Color(0xFFF97316),
                                     shape: BoxShape.circle,
                                   ),
+                                )
+                              else if (onMarkUnread != null)
+                                IconButton(
+                                  tooltip: 'Marquer comme non lu',
+                                  constraints: const BoxConstraints(),
+                                  padding: const EdgeInsets.all(6),
+                                  icon: const Icon(
+                                    Icons.mark_email_unread_outlined,
+                                    size: 18,
+                                    color: Color(0xFF94A3B8),
+                                  ),
+                                  onPressed: () async {
+                                    await onMarkUnread!(n);
+                                    if (context.mounted) Navigator.of(context).pop();
+                                  },
                                 ),
                             ],
                           ),
