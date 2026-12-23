@@ -30,8 +30,8 @@ import 'widgets/viewer_management_screen.dart';
 import 'widgets/world_map_tab.dart';
 import 'widgets/world_wonders.dart';
 
-const int appBuildNumber = 49;
-const String appVersionLabel = "1.0.48";
+const int appBuildNumber = 50;
+const String appVersionLabel = "1.0.49";
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -90,14 +90,17 @@ class GallerieApp extends StatelessWidget {
 enum PhotoFlagStatus { neutral, pick, reject, choose }
 
 class PhotoRatingRecord {
-  final int rating; // 0..5
+  final int rating; // 0 (sans étoile) ou 1 (étoilée)
   final PhotoFlagStatus status;
 
   const PhotoRatingRecord({this.rating = 0, this.status = PhotoFlagStatus.neutral});
 
+  bool get isStarred => rating > 0;
+
   static PhotoRatingRecord parse(String raw) {
     final parts = raw.split(':');
-    final r = (int.tryParse(parts.isNotEmpty ? parts[0] : '0') ?? 0).clamp(0, 5);
+    final rawRating = int.tryParse(parts.isNotEmpty ? parts[0] : '0') ?? 0;
+    final r = rawRating > 0 ? 1 : 0;
     final stName = parts.length > 1 ? parts[1] : 'neutral';
     final st = PhotoFlagStatus.values.firstWhere(
       (e) => e.name == stName,
@@ -105,6 +108,104 @@ class PhotoRatingRecord {
     );
     return PhotoRatingRecord(rating: r, status: st);
   }
+}
+
+/// Hierarchical album/folder picker dialog for in-app photo duplication
+/// (no Google Drive file copy — only links the photo into an additional album).
+Future<String?> showDuplicateToAlbumPickerDialog({
+  required BuildContext context,
+  required Map<String, AlbumNode> nodesById,
+  required String title,
+  String? subtitle,
+  String? initialAlbumId,
+}) async {
+  bool isInsideYears(String? nodeId) {
+    var cur = nodeId;
+    final seen = <String>{};
+    while (cur != null && seen.add(cur)) {
+      if (cur == _HomeScreenState._kYearsRootId) return true;
+      cur = nodesById[cur]?.parentId;
+    }
+    return false;
+  }
+
+  final treeNodes = nodesById.values
+      .where((n) =>
+          n.id != _HomeScreenState._kYearsRootId &&
+          n.id != _HomeScreenState._kPhotosWrapperId &&
+          n.id != _HomeScreenState._kCollabTripAlbumId)
+      .map((n) => FolderTreeNode(
+            id: n.id,
+            name: n.name,
+            parentId: n.parentId == _HomeScreenState._kPhotosWrapperId ? null : n.parentId,
+            isInYearsTree: isInsideYears(n.id),
+            isFolder: n.isFolder,
+          ))
+      .toList();
+
+  String? selectedId = initialAlbumId;
+  return showDialog<String>(
+    context: context,
+    builder: (dialogCtx) => StatefulBuilder(
+      builder: (ctx, setDialogState) => AlertDialog(
+        backgroundColor: const Color(0xFFFFFFFF),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: const BorderSide(color: Color(0xFFEBDDC6)),
+        ),
+        title: Row(
+          children: [
+            const Icon(Icons.copy_all_rounded, size: 20, color: Color(0xFFF97316)),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                title,
+                style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Color(0xFF1E293B)),
+              ),
+            ),
+          ],
+        ),
+        content: SizedBox(
+          width: 420,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                subtitle ?? 'Duplication dans l\'app uniquement (aucune copie sur Google Drive).',
+                style: const TextStyle(fontSize: 11.5, color: Color(0xFF64748B)),
+              ),
+              const SizedBox(height: 10),
+              HierarchicalFolderPicker(
+                folders: treeNodes,
+                yearsRootId: _HomeScreenState._kYearsRootId,
+                selectedFolderId: selectedId,
+                allowRootSelection: false,
+                emptySelectionLabel: 'Choisissez un album de destination (Meilleures, Pays...)',
+                height: 300,
+                onChanged: (val) => setDialogState(() => selectedId = val),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(),
+            child: const Text('Annuler', style: TextStyle(color: Color(0xFF64748B))),
+          ),
+          FilledButton.icon(
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFFF97316),
+              foregroundColor: Colors.white,
+            ),
+            icon: const Icon(Icons.copy_all_rounded, size: 17),
+            label: const Text('Dupliquer ici'),
+            onPressed: selectedId == null ? null : () => Navigator.of(dialogCtx).pop(selectedId),
+          ),
+        ],
+      ),
+    ),
+  );
 }
 
 class PhotoItem {
@@ -332,6 +433,8 @@ class _HomeScreenState extends State<HomeScreen> {
   static const String _kYearsRootId = '11335cb33a134da79410f393dc77c9b2';
   static const String _kYear2026Id = '8a27a7356de54a4fa7aae6fdea783597';
   static const String _kPaysFolderId = '2956c2bdbaf04c7984849dbacdb605ab';
+  static const String _kMeilleuresFolderId = '3b596ae34ae94b0eb8618c039ed8bb2f';
+  static const String _kBenjaminAdminEmail = 'bdewev18@gmail.com';
   static const String _kCountryMetaParentId = '__country_meta__';
   static const String _kCoverMetaParentId = '__cover_meta__';
   static const String _kRateMetaParentId = '__rate_meta__';
@@ -1341,6 +1444,80 @@ class _HomeScreenState extends State<HomeScreen> {
     }
     _nodesById = updatedNodes;
     _rebuildChildrenTree();
+    _applyAutoStarsForPaysAndMeilleures();
+  }
+
+  bool get _isBenjaminAdmin =>
+      (_auth.email?.trim().toLowerCase() ?? '') == _kBenjaminAdminEmail;
+
+  Set<String> _getAutoStarAlbumIds() {
+    final ids = <String>{};
+    if (_nodesById.containsKey(_kPaysFolderId)) {
+      ids.addAll(_getAllDescendantAlbumIds(_kPaysFolderId));
+    } else {
+      ids.add(_kPaysFolderId);
+    }
+    if (_nodesById.containsKey(_kMeilleuresFolderId)) {
+      ids.addAll(_getAllDescendantAlbumIds(_kMeilleuresFolderId));
+    } else {
+      ids.add(_kMeilleuresFolderId);
+    }
+    for (final node in _nodesById.values) {
+      if (node.name.toLowerCase().contains('meilleur')) {
+        ids.addAll(_getAllDescendantAlbumIds(node.id));
+      }
+    }
+    return ids;
+  }
+
+  void _applyAutoStarsForPaysAndMeilleures() {
+    final autoStarIds = _getAutoStarAlbumIds();
+    if (autoStarIds.isEmpty) return;
+    for (final p in _allPhotos) {
+      if (p.albums.any(autoStarIds.contains)) {
+        final existing = _ratingsByPhotoId[p.id];
+        if (existing == null || existing.rating <= 0) {
+          _ratingsByPhotoId[p.id] = PhotoRatingRecord(
+            rating: 1,
+            status: existing?.status ?? PhotoFlagStatus.neutral,
+          );
+        }
+      }
+    }
+  }
+
+  Set<String> _getThematicAlbumIds() {
+    final ids = <String>{};
+    for (final node in _nodesById.values) {
+      if (node.id == _kYearsRootId ||
+          node.id == _kPhotosWrapperId ||
+          node.id == _kCollabTripAlbumId) {
+        continue;
+      }
+      if (!_isInsideYearsTree(node.id)) {
+        ids.add(node.id);
+      }
+    }
+    return ids;
+  }
+
+  List<PhotoItem> _getPhotosToOrganize() {
+    final thematicIds = _getThematicAlbumIds();
+    final list = _photosOnly.where((p) {
+      if (!_isPhotoConserved(p)) return false;
+      final rate = _ratingsByPhotoId[p.id];
+      if (rate == null || !rate.isStarred) return false;
+      return !p.albums.any(thematicIds.contains);
+    }).toList();
+    list.sort((a, b) {
+      final da = _parsePhotoCaptureDate(a);
+      final db = _parsePhotoCaptureDate(b);
+      if (da != null && db != null) return db.compareTo(da);
+      if (db != null) return 1;
+      if (da != null) return -1;
+      return b.id.compareTo(a.id);
+    });
+    return list;
   }
 
   Future<void> _syncWithCloud({bool silent = false}) async {
@@ -1977,6 +2154,7 @@ class _HomeScreenState extends State<HomeScreen> {
           onAssignWonder: viewerMode ? null : _promptAssignPhotoToWonder,
           getEditForPhoto: (id) => _editsByPhotoId[id],
           onEditPhoto: viewerMode ? null : _openPhotoEditor,
+          onDuplicateToAlbum: viewerMode ? null : _promptDuplicateSinglePhotoToAlbum,
         ),
       ),
     );
@@ -2415,6 +2593,16 @@ class _HomeScreenState extends State<HomeScreen> {
           },
           onBulkDeleteTripPhotos: _handleBulkDeletePhotos,
           onBulkAssignWonder: _promptBulkAssignPhotosToWonder,
+          onBulkDuplicateToAlbum: (ctx, selectedPhotos) async {
+            final albumId = await showDuplicateToAlbumPickerDialog(
+              context: ctx,
+              nodesById: _nodesById,
+              title: 'Dupliquer ${selectedPhotos.length} média(s) vers un album',
+            );
+            if (albumId == null) return false;
+            await _handleBulkAssignAlbumToPhotos(selectedPhotos, albumId);
+            return true;
+          },
           likesByPhotoId: _likesByPhotoId,
           ratingsByPhotoId: _ratingsByPhotoId,
           onToggleLike: _handleTogglePhotoLike,
@@ -2442,6 +2630,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   onEditPhoto: _openPhotoEditor,
                   onAssignFranceZone: _promptAssignPhotosToFranceZone,
                   getFranceZoneIdsForPhoto: _getFranceZoneIdsForPhoto,
+                  onDuplicateToAlbum: _promptDuplicateSinglePhotoToAlbum,
                 ),
               ),
             );
@@ -3488,6 +3677,152 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                     ],
                   ),
+
+                  // SECTION ADMIN BENJAMIN : Photos à ranger (étoilées hors Thématiques)
+                  if (_isBenjaminAdmin) ...[
+                    const SizedBox(height: 18),
+                    Row(
+                      children: [
+                        const Icon(Icons.star_rounded, size: 15, color: Color(0xFFF59E0B)),
+                        const SizedBox(width: 5),
+                        const Text(
+                          'ADMIN · PHOTOS À RANGER',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 1.0,
+                            color: Color(0xFFB45309),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Builder(
+                      builder: (_) {
+                        final toOrganize = _getPhotosToOrganize();
+                        final previews = toOrganize
+                            .where((p) => (p.thumbnailUrl ?? p.largePreviewUrl) != null)
+                            .take(4)
+                            .toList();
+                        return Material(
+                          color: Colors.white,
+                          elevation: 2,
+                          shadowColor: const Color(0xFFF59E0B).withValues(alpha: 0.18),
+                          borderRadius: BorderRadius.circular(18),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(18),
+                            onTap: _openPhotosToOrganizeScreen,
+                            child: Container(
+                              padding: const EdgeInsets.all(14),
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(18),
+                                border: Border.all(color: const Color(0xFFFDE68A)),
+                                gradient: const LinearGradient(
+                                  begin: Alignment.topLeft,
+                                  end: Alignment.bottomRight,
+                                  colors: [Color(0xFFFFFBEB), Color(0xFFFFFFFF)],
+                                ),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Container(
+                                        width: 44,
+                                        height: 44,
+                                        decoration: BoxDecoration(
+                                          gradient: const LinearGradient(
+                                            colors: [Color(0xFFD97706), Color(0xFFFBBF24)],
+                                            begin: Alignment.topLeft,
+                                            end: Alignment.bottomRight,
+                                          ),
+                                          borderRadius: BorderRadius.circular(13),
+                                        ),
+                                        child: const Icon(Icons.star_rounded, color: Colors.white, size: 24),
+                                      ),
+                                      const SizedBox(width: 12),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
+                                            const Text(
+                                              'Photos à ranger',
+                                              style: TextStyle(
+                                                fontSize: 15.5,
+                                                fontWeight: FontWeight.w800,
+                                                color: Color(0xFF1E293B),
+                                              ),
+                                            ),
+                                            const SizedBox(height: 2),
+                                            Text(
+                                              toOrganize.isEmpty
+                                                  ? 'Toutes vos photos étoilées sont rangées dans Thématiques !'
+                                                  : '${toOrganize.length} photo${toOrganize.length > 1 ? 's' : ''} étoilée${toOrganize.length > 1 ? 's' : ''} hors Thématiques · Dupliquer en lot',
+                                              style: const TextStyle(
+                                                fontSize: 11.5,
+                                                color: Color(0xFF92400E),
+                                                fontWeight: FontWeight.w500,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xFFFEF3C7),
+                                          borderRadius: BorderRadius.circular(20),
+                                          border: Border.all(color: const Color(0xFFFCD34D)),
+                                        ),
+                                        child: Text(
+                                          '${toOrganize.length}',
+                                          style: const TextStyle(
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.w800,
+                                            color: Color(0xFFB45309),
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 4),
+                                      const Icon(Icons.chevron_right_rounded, color: Color(0xFFD97706), size: 22),
+                                    ],
+                                  ),
+                                  if (previews.isNotEmpty) ...[
+                                    const SizedBox(height: 10),
+                                    SizedBox(
+                                      height: 54,
+                                      child: Row(
+                                        children: [
+                                          for (int i = 0; i < previews.length; i++) ...[
+                                            if (i > 0) const SizedBox(width: 6),
+                                            Expanded(
+                                              child: ClipRRect(
+                                                borderRadius: BorderRadius.circular(9),
+                                                child: Image.network(
+                                                  previews[i].thumbnailUrl ?? previews[i].largePreviewUrl!,
+                                                  fit: BoxFit.cover,
+                                                  height: 54,
+                                                  errorBuilder: (_, _, _) => Container(
+                                                    color: const Color(0xFFFEF3C7),
+                                                    child: const Icon(Icons.photo, size: 18, color: Color(0xFFD97706)),
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -3495,6 +3830,70 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
       ),
     );
+  }
+
+  void _openPhotosToOrganizeScreen() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => StatefulBuilder(
+          builder: (routeCtx, setRouteState) {
+            final photos = _getPhotosToOrganize();
+            return PhotoGridScreen(
+              title: '★ Photos à ranger (${photos.length})',
+              photos: photos,
+              nodesById: _nodesById,
+              gdriveUrl: _gdriveUrl,
+              likesByPhotoId: _likesByPhotoId,
+              ratingsByPhotoId: _ratingsByPhotoId,
+              currentUserEmail: _auth.email,
+              onToggleLike: (p) async {
+                await _handleTogglePhotoLike(p);
+                if (routeCtx.mounted) setRouteState(() {});
+              },
+              onUpdateRating: (p, rating, status) async {
+                await _handleUpdatePhotoRating(p, rating, status);
+                if (routeCtx.mounted) setRouteState(() {});
+              },
+              onAssignAlbum: (p, albumId) async {
+                await _handleAssignAlbumToPhoto(p, albumId);
+                if (routeCtx.mounted) setRouteState(() {});
+              },
+              onBulkAssignAlbum: (list, albumId) async {
+                await _handleBulkAssignAlbumToPhotos(list, albumId);
+                if (routeCtx.mounted) setRouteState(() {});
+              },
+              onDeletePhoto: (p) async {
+                await _handleDeletePhoto(p);
+                if (routeCtx.mounted) setRouteState(() {});
+              },
+              onBulkDeletePhotos: (list) async {
+                await _handleBulkDeletePhotos(list);
+                if (routeCtx.mounted) setRouteState(() {});
+              },
+              onSharePhoto: _openShareDialogForPhoto,
+              getAssignedWondersForPhoto: _getAssignedWondersForPhoto,
+              onAssignWonder: _promptAssignPhotoToWonder,
+              onBulkAssignWonder: _promptBulkAssignPhotosToWonder,
+              getEditForPhoto: (id) => _editsByPhotoId[id],
+              onEditPhoto: _openPhotoEditor,
+              onAssignFranceZone: _promptAssignPhotosToFranceZone,
+              getFranceZoneIdsForPhoto: _getFranceZoneIdsForPhoto,
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Future<void> _promptDuplicateSinglePhotoToAlbum(BuildContext ctx, PhotoItem photo) async {
+    final chosenAlbumId = await showDuplicateToAlbumPickerDialog(
+      context: ctx,
+      nodesById: _nodesById,
+      title: 'Dupliquer vers un album',
+    );
+    if (chosenAlbumId != null) {
+      await _handleAssignAlbumToPhoto(photo, chosenAlbumId);
+    }
   }
 
   void _openPhotosByPersonScreen() {
@@ -6118,6 +6517,7 @@ class _HomeScreenState extends State<HomeScreen> {
               onEditPhoto: _openPhotoEditor,
               onAssignFranceZone: _promptAssignPhotosToFranceZone,
               getFranceZoneIdsForPhoto: _getFranceZoneIdsForPhoto,
+              onDuplicateToAlbum: _promptDuplicateSinglePhotoToAlbum,
             ),
           ),
         );
@@ -6562,11 +6962,21 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _handleAssignAlbumToPhoto(PhotoItem photo, String albumId) async {
+    final isAutoStarTarget = _getAutoStarAlbumIds().contains(albumId);
+    final wasStarred = _ratingsByPhotoId[photo.id]?.isStarred ?? false;
     if (!photo.albums.contains(albumId)) {
       setState(() {
         photo.albums.add(albumId);
         _recalculateAlbumCounts();
       });
+    } else if (isAutoStarTarget && !wasStarred) {
+      setState(() {
+        _applyAutoStarsForPaysAndMeilleures();
+      });
+    }
+    if (isAutoStarTarget && !wasStarred) {
+      final curStatus = _ratingsByPhotoId[photo.id]?.status ?? PhotoFlagStatus.neutral;
+      unawaited(_handleUpdatePhotoRating(photo, 1, curStatus));
     }
     final existing = _overridesByPhotoId[photo.id];
     final added = <String>{...(existing?.addedAlbums ?? []), albumId}.toList();
@@ -6576,6 +6986,8 @@ class _HomeScreenState extends State<HomeScreen> {
       addedAlbums: added,
       removedAlbums: removed.toList(),
       isDeleted: existing?.isDeleted ?? false,
+      updatedByEmail: existing?.updatedByEmail,
+      updatedByName: existing?.updatedByName,
     );
     _overridesByPhotoId[photo.id] = rec;
     final ok = await CloudSyncService.savePhotoOverride(rec);
@@ -6586,8 +6998,8 @@ class _HomeScreenState extends State<HomeScreen> {
         backgroundColor: const Color(0xFF1E293B),
         content: Text(
           ok
-              ? '✔ Photo classée dans "$albumName" pour toute la famille.'
-              : '⚠ Classée localement (vérifiez la table photo_overrides dans Supabase).',
+              ? '✔ Photo dupliquée dans « $albumName » (dans l\'app, sans copie Drive).'
+              : '⚠ Dupliquée localement (vérifiez la table photo_overrides dans Supabase).',
           style: const TextStyle(color: Colors.white, fontSize: 12),
         ),
       ),
@@ -6596,6 +7008,15 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _handleBulkAssignAlbumToPhotos(List<PhotoItem> photos, String albumId) async {
     if (photos.isEmpty) return;
+    final isAutoStarTarget = _getAutoStarAlbumIds().contains(albumId);
+    final newlyStarred = <PhotoItem>[];
+    if (isAutoStarTarget) {
+      for (final photo in photos) {
+        if (!(_ratingsByPhotoId[photo.id]?.isStarred ?? false)) {
+          newlyStarred.add(photo);
+        }
+      }
+    }
     setState(() {
       for (final photo in photos) {
         if (!photo.albums.contains(albumId)) {
@@ -6604,6 +7025,10 @@ class _HomeScreenState extends State<HomeScreen> {
       }
       _recalculateAlbumCounts();
     });
+    for (final photo in newlyStarred) {
+      final curStatus = _ratingsByPhotoId[photo.id]?.status ?? PhotoFlagStatus.neutral;
+      unawaited(_handleUpdatePhotoRating(photo, 1, curStatus));
+    }
     bool allOk = true;
     for (final photo in photos) {
       final existing = _overridesByPhotoId[photo.id];
@@ -6614,6 +7039,8 @@ class _HomeScreenState extends State<HomeScreen> {
         addedAlbums: added,
         removedAlbums: removed.toList(),
         isDeleted: existing?.isDeleted ?? false,
+        updatedByEmail: existing?.updatedByEmail,
+        updatedByName: existing?.updatedByName,
       );
       _overridesByPhotoId[photo.id] = rec;
       final ok = await CloudSyncService.savePhotoOverride(rec);
@@ -6626,8 +7053,8 @@ class _HomeScreenState extends State<HomeScreen> {
         backgroundColor: const Color(0xFF1E293B),
         content: Text(
           allOk
-              ? '✔ ${photos.length} média(s) classé(s) dans "$albumName" pour toute la famille.'
-              : '⚠ ${photos.length} média(s) classé(s) localement.',
+              ? '✔ ${photos.length} média(s) dupliqué(s) dans « $albumName » (dans l\'app, sans copie Drive).'
+              : '⚠ ${photos.length} média(s) dupliqué(s) localement.',
           style: const TextStyle(color: Colors.white, fontSize: 12),
         ),
       ),
@@ -6842,7 +7269,8 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _handleUpdatePhotoRating(PhotoItem photo, int rating, PhotoFlagStatus status) async {
-    final rec = PhotoRatingRecord(rating: rating.clamp(0, 5), status: status);
+    final normalizedRating = rating > 0 ? 1 : 0;
+    final rec = PhotoRatingRecord(rating: normalizedRating, status: status);
     setState(() {
       _ratingsByPhotoId[photo.id] = rec;
     });
@@ -7610,75 +8038,25 @@ class _PhotoGridBodyState extends State<PhotoGridBody> {
 
   Future<void> _promptBulkAssignAlbum(BuildContext context, List<PhotoItem> selectedPhotos) async {
     if (selectedPhotos.isEmpty) return;
-    final albumsSorted = widget.nodesById.values.toList()
-      ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
-    String? selectedAlbumId = albumsSorted.isNotEmpty ? albumsSorted.first.id : null;
-
-    await showDialog<void>(
+    final selectedAlbumId = await showDuplicateToAlbumPickerDialog(
       context: context,
-      builder: (dialogCtx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          backgroundColor: const Color(0xFFFFFFFF),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-            side: const BorderSide(color: Color(0xFFEBDDC6)),
-          ),
-          title: Text(
-            'Ranger ${selectedPhotos.length} média(s) dans un album',
-            style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: const Color(0xFF1E293B)),
-          ),
-          content: DropdownButtonFormField<String>(
-            value: selectedAlbumId,
-            isExpanded: true,
-            dropdownColor: const Color(0xFFF6EFE2),
-            decoration: InputDecoration(
-              filled: true,
-              fillColor: const Color(0xFFF6EFE2),
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-            ),
-            items: albumsSorted
-                .map(
-                  (a) => DropdownMenuItem<String>(
-                    value: a.id,
-                    child: Text("${a.isFolder ? '📁' : '🖼️'} ${a.name}", overflow: TextOverflow.ellipsis),
-                  ),
-                )
-                .toList(),
-            onChanged: (val) => setDialogState(() => selectedAlbumId = val),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogCtx).pop(),
-              child: const Text("Annuler", style: TextStyle(color: Color(0xFF64748B))),
-            ),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFFF97316),
-                foregroundColor: Colors.white,
-              ),
-              onPressed: () async {
-                Navigator.of(dialogCtx).pop();
-                if (selectedAlbumId == null) return;
-                if (widget.onBulkAssignAlbum != null) {
-                  await widget.onBulkAssignAlbum!(selectedPhotos, selectedAlbumId!);
-                } else if (widget.onAssignAlbum != null) {
-                  for (final p in selectedPhotos) {
-                    await widget.onAssignAlbum!(p, selectedAlbumId!);
-                  }
-                }
-                if (mounted) {
-                  setState(() {
-                    _isSelectionMode = false;
-                    _selectedPhotoIds.clear();
-                  });
-                }
-              },
-              child: const Text("Valider"),
-            ),
-          ],
-        ),
-      ),
+      nodesById: widget.nodesById,
+      title: 'Dupliquer ${selectedPhotos.length} média(s) vers un album',
     );
+    if (selectedAlbumId == null) return;
+    if (widget.onBulkAssignAlbum != null) {
+      await widget.onBulkAssignAlbum!(selectedPhotos, selectedAlbumId);
+    } else if (widget.onAssignAlbum != null) {
+      for (final p in selectedPhotos) {
+        await widget.onAssignAlbum!(p, selectedAlbumId);
+      }
+    }
+    if (mounted) {
+      setState(() {
+        _isSelectionMode = false;
+        _selectedPhotoIds.clear();
+      });
+    }
   }
 
   Future<void> _confirmBulkDelete(BuildContext context, List<PhotoItem> selectedPhotos) async {
@@ -8040,32 +8418,25 @@ class _PhotoGridBodyState extends State<PhotoGridBody> {
                       ],
                       if (widget.ratingsByPhotoId != null) ...[
                         const SizedBox(width: 6),
-                        PopupMenuButton<int>(
-                          tooltip: 'Filtrer par étoiles',
-                          onSelected: (v) => setState(() => _filterMinRating = v),
-                          itemBuilder: (_) => const [
-                            PopupMenuItem(value: 0, child: Text('Toutes les notes')),
-                            PopupMenuItem(value: 1, child: Text('★ 1+ étoile')),
-                            PopupMenuItem(value: 2, child: Text('★★ 2+ étoiles')),
-                            PopupMenuItem(value: 3, child: Text('★★★ 3+ étoiles')),
-                            PopupMenuItem(value: 4, child: Text('★★★★ 4+ étoiles')),
-                            PopupMenuItem(value: 5, child: Text('★★★★★ 5 étoiles')),
-                          ],
-                          child: Chip(
-                            avatar: const Icon(Icons.star_rounded, size: 15, color: Color(0xFFF59E0B)),
-                            label: Text(
-                              _filterMinRating == 0 ? 'Note' : '★ $_filterMinRating+',
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: _filterMinRating > 0 ? FontWeight.bold : FontWeight.w500,
-                                color: _filterMinRating > 0 ? const Color(0xFFB45309) : const Color(0xFF475569),
-                              ),
-                            ),
-                            backgroundColor: _filterMinRating > 0
-                                ? const Color(0xFFFEF3C7)
-                                : const Color(0xFFF6EFE2),
-                            visualDensity: VisualDensity.compact,
+                        FilterChip(
+                          avatar: Icon(
+                            _filterMinRating > 0 ? Icons.star_rounded : Icons.star_border_rounded,
+                            size: 15,
+                            color: _filterMinRating > 0 ? const Color(0xFFB45309) : const Color(0xFFF59E0B),
                           ),
+                          label: Text(
+                            'Étoilées',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: _filterMinRating > 0 ? FontWeight.bold : FontWeight.w500,
+                              color: _filterMinRating > 0 ? const Color(0xFFB45309) : const Color(0xFF475569),
+                            ),
+                          ),
+                          selected: _filterMinRating > 0,
+                          selectedColor: const Color(0xFFFEF3C7),
+                          backgroundColor: const Color(0xFFF6EFE2),
+                          visualDensity: VisualDensity.compact,
+                          onSelected: (v) => setState(() => _filterMinRating = v ? 1 : 0),
                         ),
                         const SizedBox(width: 6),
                         PopupMenuButton<PhotoFlagStatus?>(
@@ -8364,10 +8735,10 @@ class _PhotoGridBodyState extends State<PhotoGridBody> {
                                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                               ),
                               onPressed: () => _promptBulkAssignAlbum(barCtx, selectedPhotos),
-                              icon: const Icon(Icons.create_new_folder_outlined, size: 15),
+                              icon: const Icon(Icons.copy_all_rounded, size: 15),
                               label: FittedBox(
                                 fit: BoxFit.scaleDown,
-                                child: Text('Album (${selectedPhotos.length})', style: const TextStyle(fontSize: 12)),
+                                child: Text('Dupliquer (${selectedPhotos.length})', style: const TextStyle(fontSize: 12)),
                               ),
                             ),
                           ),
@@ -8537,6 +8908,7 @@ class _PhotoGridBodyState extends State<PhotoGridBody> {
           onEditPhoto: widget.onEditPhoto,
           onAssignFranceZone: widget.onAssignFranceZone,
           getFranceZoneIdsForPhoto: widget.getFranceZoneIdsForPhoto,
+          onDuplicateToAlbum: widget.onAssignAlbum == null ? null : _promptPickAlbumForPhoto,
         ),
       ),
     );
@@ -8560,25 +8932,34 @@ class _PhotoGridBodyState extends State<PhotoGridBody> {
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              const Text('Note : ', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFF475569))),
-              for (int star = 1; star <= 5; star++)
-                IconButton(
-                  padding: const EdgeInsets.symmetric(horizontal: 2),
-                  constraints: const BoxConstraints(),
-                  icon: Icon(
-                    star <= current.rating ? Icons.star_rounded : Icons.star_border_rounded,
-                    color: star <= current.rating ? const Color(0xFFF59E0B) : const Color(0xFF94A3B8),
-                    size: 26,
-                  ),
-                  onPressed: widget.onUpdateRating == null
-                      ? null
-                      : () async {
-                          final nextRating = current.rating == star ? 0 : star;
-                          await widget.onUpdateRating!(photo, nextRating, current.status);
-                          setInnerState(() {});
-                          if (mounted) setState(() {});
-                        },
+              FilterChip(
+                avatar: Icon(
+                  current.isStarred ? Icons.star_rounded : Icons.star_border_rounded,
+                  color: current.isStarred ? const Color(0xFFD97706) : const Color(0xFF64748B),
+                  size: 20,
                 ),
+                label: Text(
+                  current.isStarred ? 'Étoilée ★' : 'Ajouter une étoile',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: current.isStarred ? const Color(0xFFB45309) : const Color(0xFF475569),
+                  ),
+                ),
+                selected: current.isStarred,
+                selectedColor: const Color(0xFFFEF3C7),
+                backgroundColor: Colors.white,
+                side: BorderSide(
+                  color: current.isStarred ? const Color(0xFFF59E0B) : const Color(0xFFCBD5E1),
+                ),
+                onSelected: widget.onUpdateRating == null
+                    ? null
+                    : (selected) async {
+                        await widget.onUpdateRating!(photo, selected ? 1 : 0, current.status);
+                        setInnerState(() {});
+                        if (mounted) setState(() {});
+                      },
+              ),
             ],
           ),
           const SizedBox(height: 6),
@@ -8848,8 +9229,8 @@ class _PhotoGridBodyState extends State<PhotoGridBody> {
                               padding: const EdgeInsets.symmetric(vertical: 12),
                               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                             ),
-                            icon: const Icon(Icons.create_new_folder_outlined, size: 17),
-                            label: const Text("Ranger dans un album", style: TextStyle(fontSize: 12)),
+                            icon: const Icon(Icons.copy_all_rounded, size: 17),
+                            label: const Text("Dupliquer vers un album", style: TextStyle(fontSize: 12)),
                             onPressed: () {
                               Navigator.of(dialogCtx).pop();
                               _promptPickAlbumForPhoto(context, photo);
@@ -9218,8 +9599,8 @@ class _PhotoGridBodyState extends State<PhotoGridBody> {
                             padding: const EdgeInsets.symmetric(vertical: 11),
                             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                           ),
-                          icon: const Icon(Icons.create_new_folder_outlined, size: 17),
-                          label: const Text("Ranger dans un album", style: TextStyle(fontSize: 12)),
+                          icon: const Icon(Icons.copy_all_rounded, size: 17),
+                          label: const Text("Dupliquer vers un album", style: TextStyle(fontSize: 12)),
                           onPressed: () {
                             Navigator.of(context).pop();
                             _promptPickAlbumForPhoto(this.context, photo);
@@ -9397,74 +9778,17 @@ class _PhotoGridBodyState extends State<PhotoGridBody> {
     );
   }
 
-  void _promptPickAlbumForPhoto(BuildContext context, PhotoItem photo) {
+  Future<void> _promptPickAlbumForPhoto(BuildContext context, PhotoItem photo) async {
     if (widget.onAssignAlbum == null) return;
-    final albumsSorted = widget.nodesById.values.toList()
-      ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
-    String? selectedAlbumId = albumsSorted.isNotEmpty ? albumsSorted.first.id : null;
-
-    showDialog<void>(
+    final selectedAlbumId = await showDuplicateToAlbumPickerDialog(
       context: context,
-      builder: (dialogCtx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          backgroundColor: const Color(0xFFFFFFFF),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-            side: const BorderSide(color: Color(0xFFEBDDC6)),
-          ),
-          title: const Text(
-            "Ranger dans un album / dossier",
-            style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: const Color(0xFF1E293B)),
-          ),
-          content: SizedBox(
-            width: 380,
-            child: DropdownButtonFormField<String>(
-              value: selectedAlbumId,
-              isExpanded: true,
-              dropdownColor: const Color(0xFFF6EFE2),
-              decoration: InputDecoration(
-                labelText: "Choisir l'album ou dossier",
-                filled: true,
-                fillColor: const Color(0xFFF6EFE2),
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-              ),
-              items: albumsSorted
-                  .map(
-                    (a) => DropdownMenuItem<String>(
-                      value: a.id,
-                      child: Text(
-                        "${a.isFolder ? '📁' : '🖼️'} ${a.name}",
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  )
-                  .toList(),
-              onChanged: (val) => setDialogState(() => selectedAlbumId = val),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogCtx).pop(),
-              child: const Text("Annuler", style: TextStyle(color: Color(0xFF64748B))),
-            ),
-            ElevatedButton.icon(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFFF97316),
-                foregroundColor: Colors.white,
-              ),
-              icon: const Icon(Icons.check, size: 18),
-              label: const Text("Valider"),
-              onPressed: () async {
-                Navigator.of(dialogCtx).pop();
-                if (selectedAlbumId != null) {
-                  await widget.onAssignAlbum!(photo, selectedAlbumId!);
-                }
-              },
-            ),
-          ],
-        ),
-      ),
+      nodesById: widget.nodesById,
+      title: 'Dupliquer vers un album',
     );
+    if (selectedAlbumId != null) {
+      await widget.onAssignAlbum!(photo, selectedAlbumId);
+      if (mounted) setState(() {});
+    }
   }
 }
 
@@ -9703,13 +10027,12 @@ class _PhotoGridTileState extends State<_PhotoGridTile> {
                       color: Colors.black.withValues(alpha: 0.68),
                       borderRadius: BorderRadius.circular(6),
                     ),
-                    child: Text(
-                      '★' * widget.rating,
-                      style: const TextStyle(
-                        fontSize: 9.5,
+                    child: const Text(
+                      '★',
+                      style: TextStyle(
+                        fontSize: 11,
                         color: Color(0xFFFBBF24),
                         fontWeight: FontWeight.bold,
-                        letterSpacing: 0.5,
                       ),
                     ),
                   ),
@@ -9883,6 +10206,7 @@ class _FullScreenPhotoViewer extends StatefulWidget {
   final Future<void> Function(BuildContext context, PhotoItem photo)? onEditPhoto;
   final Future<bool> Function(BuildContext context, List<PhotoItem> photos)? onAssignFranceZone;
   final Set<String> Function(int photoId)? getFranceZoneIdsForPhoto;
+  final Future<void> Function(BuildContext context, PhotoItem photo)? onDuplicateToAlbum;
 
   const _FullScreenPhotoViewer({
     required this.photos,
@@ -9901,6 +10225,7 @@ class _FullScreenPhotoViewer extends StatefulWidget {
     this.onEditPhoto,
     this.onAssignFranceZone,
     this.getFranceZoneIdsForPhoto,
+    this.onDuplicateToAlbum,
   });
 
   @override
@@ -10355,6 +10680,15 @@ class _FullScreenPhotoViewerState extends State<_FullScreenPhotoViewer> {
                               ),
                             ),
                           ),
+                        if (widget.onDuplicateToAlbum != null)
+                          IconButton(
+                            tooltip: 'Dupliquer vers un album (dans l\'app)',
+                            icon: const Icon(Icons.copy_all_rounded, color: Color(0xFFFDBA74), size: 21),
+                            onPressed: () async {
+                              await widget.onDuplicateToAlbum!(context, currentPhoto);
+                              if (mounted) setState(() {});
+                            },
+                          ),
                         if (widget.onEditPhoto != null && !currentPhoto.isVideo)
                           Builder(
                             builder: (_) {
@@ -10616,25 +10950,33 @@ class _FullScreenPhotoViewerState extends State<_FullScreenPhotoViewer> {
                                 ),
                               ],
                               if (widget.onUpdateRating != null) ...[
-                                // Étoiles 0 à 5 (appuyer sur l'étoile active remet à 0)
-                                for (int star = 1; star <= 5; star++)
-                                  InkWell(
-                                    borderRadius: BorderRadius.circular(14),
+                                // Étoile unique (2 états : étoilée / non étoilée)
+                                Tooltip(
+                                  message: rateRec.isStarred ? 'Retirer l\'étoile' : 'Mettre une étoile',
+                                  child: InkWell(
+                                    borderRadius: BorderRadius.circular(18),
                                     onTap: () {
                                       HapticFeedback.selectionClick();
-                                      final next = rateRec.rating == star ? 0 : star;
+                                      final next = rateRec.isStarred ? 0 : 1;
                                       widget.onUpdateRating!(currentPhoto, next, rateRec.status);
                                       setState(() {});
                                     },
-                                    child: Padding(
-                                      padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                      decoration: BoxDecoration(
+                                        color: rateRec.isStarred
+                                            ? const Color(0xFFFBBF24).withValues(alpha: 0.22)
+                                            : Colors.transparent,
+                                        borderRadius: BorderRadius.circular(16),
+                                      ),
                                       child: Icon(
-                                        star <= rateRec.rating ? Icons.star_rounded : Icons.star_border_rounded,
-                                        color: star <= rateRec.rating ? const Color(0xFFFBBF24) : Colors.white54,
-                                        size: 23,
+                                        rateRec.isStarred ? Icons.star_rounded : Icons.star_border_rounded,
+                                        color: rateRec.isStarred ? const Color(0xFFFBBF24) : Colors.white70,
+                                        size: 24,
                                       ),
                                     ),
                                   ),
+                                ),
                                 Container(
                                   width: 1,
                                   height: 18,
@@ -10982,6 +11324,7 @@ class _ActiveTripScreen extends StatefulWidget {
   final Future<void> Function() onTerminateTrip;
   final Future<void> Function(List<PhotoItem> photos) onBulkDeleteTripPhotos;
   final Future<bool> Function(BuildContext context, List<PhotoItem> photos)? onBulkAssignWonder;
+  final Future<bool> Function(BuildContext context, List<PhotoItem> photos)? onBulkDuplicateToAlbum;
   final Future<void> Function(PhotoItem photo, List<PhotoItem> allTripMedia) onOpenPhoto;
   final Map<int, List<PhotoLikeRecord>>? likesByPhotoId;
   final Map<int, PhotoRatingRecord>? ratingsByPhotoId;
@@ -11004,6 +11347,7 @@ class _ActiveTripScreen extends StatefulWidget {
     required this.onTerminateTrip,
     required this.onBulkDeleteTripPhotos,
     this.onBulkAssignWonder,
+    this.onBulkDuplicateToAlbum,
     required this.onOpenPhoto,
     this.likesByPhotoId,
     this.ratingsByPhotoId,
@@ -11592,13 +11936,12 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
                           color: Colors.black.withValues(alpha: 0.7),
                           borderRadius: BorderRadius.circular(6),
                         ),
-                        child: Text(
-                          '★' * rateRec.rating,
-                          style: const TextStyle(
-                            fontSize: 9.5,
+                        child: const Text(
+                          '★',
+                          style: TextStyle(
+                            fontSize: 11,
                             color: Color(0xFFFBBF24),
                             fontWeight: FontWeight.bold,
-                            letterSpacing: 0.4,
                           ),
                         ),
                       ),
@@ -11811,9 +12154,9 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
                       ),
                       if (rateRec.rating > 0) ...[
                         const SizedBox(width: 8),
-                        Text(
-                          '★' * rateRec.rating,
-                          style: const TextStyle(fontSize: 12, color: Color(0xFFF59E0B), fontWeight: FontWeight.bold),
+                        const Text(
+                          '★',
+                          style: TextStyle(fontSize: 13, color: Color(0xFFF59E0B), fontWeight: FontWeight.bold),
                         ),
                       ],
                     ],
@@ -12201,25 +12544,27 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
                       ),
                     ],
                     const SizedBox(width: 6),
-                    // Filtre Note minimale (★)
-                    PopupMenuButton<int>(
-                      tooltip: 'Filtrer par note',
-                      onSelected: (val) => setState(() => _minStarsFilter = val),
-                      itemBuilder: (_) => [
-                        const PopupMenuItem(value: 0, child: Text('Toutes les notes')),
-                        for (int s = 1; s <= 5; s++)
-                          PopupMenuItem(value: s, child: Text('${'★' * s} ($s+ étoiles)')),
-                      ],
-                      child: Chip(
-                        avatar: const Icon(Icons.star_rounded, size: 15, color: Color(0xFFF59E0B)),
-                        label: Text(
-                          _minStarsFilter > 0 ? '★ $_minStarsFilter+' : 'Note',
-                          style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
-                        ),
-                        backgroundColor: _minStarsFilter > 0 ? const Color(0xFFFFFBEB) : const Color(0xFFF8FAFC),
-                        side: BorderSide(color: _minStarsFilter > 0 ? const Color(0xFFFCD34D) : const Color(0xFFCBD5E1)),
-                        visualDensity: VisualDensity.compact,
+                    // Filtre Étoilées (★)
+                    FilterChip(
+                      avatar: Icon(
+                        _minStarsFilter > 0 ? Icons.star_rounded : Icons.star_border_rounded,
+                        size: 15,
+                        color: _minStarsFilter > 0 ? const Color(0xFFB45309) : const Color(0xFFF59E0B),
                       ),
+                      label: Text(
+                        'Étoilées',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: _minStarsFilter > 0 ? FontWeight.bold : FontWeight.w600,
+                          color: _minStarsFilter > 0 ? const Color(0xFFB45309) : const Color(0xFF475569),
+                        ),
+                      ),
+                      selected: _minStarsFilter > 0,
+                      selectedColor: const Color(0xFFFFFBEB),
+                      backgroundColor: const Color(0xFFF8FAFC),
+                      side: BorderSide(color: _minStarsFilter > 0 ? const Color(0xFFFCD34D) : const Color(0xFFCBD5E1)),
+                      visualDensity: VisualDensity.compact,
+                      onSelected: (val) => setState(() => _minStarsFilter = val ? 1 : 0),
                     ),
                     if (authors.length > 1) ...[
                       const SizedBox(width: 6),
@@ -12515,8 +12860,36 @@ class _ActiveTripScreenState extends State<_ActiveTripScreen> {
                     final selectedMedia = media.where((m) => _selectedIds.contains(m.id)).toList();
                     final imageCount = selectedMedia.where((m) => !m.isVideo).length;
                     final canWonder = widget.onBulkAssignWonder != null && imageCount > 0;
+                    final canDuplicate = widget.onBulkDuplicateToAlbum != null && selectedMedia.isNotEmpty;
                     return Row(
                       children: [
+                        if (canDuplicate) ...[
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: const Color(0xFF0EA5E9),
+                                side: const BorderSide(color: Color(0xFFF97316)),
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 11),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                              ),
+                              onPressed: () async {
+                                final ok = await widget.onBulkDuplicateToAlbum!(barCtx, selectedMedia);
+                                if (ok && mounted) {
+                                  setState(() {
+                                    _isSelectionMode = false;
+                                    _selectedIds.clear();
+                                  });
+                                }
+                              },
+                              icon: const Icon(Icons.copy_all_rounded, size: 16),
+                              label: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text('Dupliquer (${selectedMedia.length})'),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                        ],
                         if (canWonder) ...[
                           Expanded(
                             child: OutlinedButton.icon(

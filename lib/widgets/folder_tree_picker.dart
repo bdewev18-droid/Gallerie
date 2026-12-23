@@ -5,12 +5,14 @@ class FolderTreeNode {
   final String name;
   final String? parentId;
   final bool isInYearsTree;
+  final bool isFolder;
 
   const FolderTreeNode({
     required this.id,
     required this.name,
     this.parentId,
     required this.isInYearsTree,
+    this.isFolder = true,
   });
 }
 
@@ -48,6 +50,8 @@ class HierarchicalFolderPicker extends StatefulWidget {
   final String? selectedFolderId;
   final ValueChanged<String?> onChanged;
   final double height;
+  final bool allowRootSelection;
+  final String? emptySelectionLabel;
 
   const HierarchicalFolderPicker({
     super.key,
@@ -56,6 +60,8 @@ class HierarchicalFolderPicker extends StatefulWidget {
     required this.selectedFolderId,
     required this.onChanged,
     this.height = 310,
+    this.allowRootSelection = true,
+    this.emptySelectionLabel,
   });
 
   @override
@@ -162,11 +168,13 @@ class _HierarchicalFolderPickerState extends State<HierarchicalFolderPicker> {
   Widget build(BuildContext context) {
     final rootId = _showYears ? widget.yearsRootId : null;
     final q = _query.trim().toLowerCase();
-    final selectedBreadcrumb = buildFolderBreadcrumb(
-      folderId: widget.selectedFolderId,
-      foldersById: _byId,
-      yearsRootId: widget.yearsRootId,
-    );
+    final selectedBreadcrumb = (!widget.allowRootSelection && widget.selectedFolderId == null)
+        ? (widget.emptySelectionLabel ?? 'Sélectionnez un album ou dossier de destination')
+        : buildFolderBreadcrumb(
+            folderId: widget.selectedFolderId,
+            foldersById: _byId,
+            yearsRootId: widget.yearsRootId,
+          );
 
     final searchMatches = q.isEmpty
         ? const <FolderTreeNode>[]
@@ -287,9 +295,13 @@ class _HierarchicalFolderPickerState extends State<HierarchicalFolderPicker> {
                             child: Row(
                               children: [
                                 Icon(
-                                  _showYears ? Icons.calendar_today_rounded : Icons.folder_rounded,
+                                  !folder.isFolder
+                                      ? Icons.photo_album_outlined
+                                      : (_showYears ? Icons.calendar_today_rounded : Icons.folder_rounded),
                                   size: 16,
-                                  color: isSelected ? const Color(0xFFF97316) : const Color(0xFF64748B),
+                                  color: isSelected
+                                      ? const Color(0xFFF97316)
+                                      : (!folder.isFolder ? const Color(0xFF0EA5E9) : const Color(0xFF64748B)),
                                 ),
                                 const SizedBox(width: 8),
                                 Expanded(
@@ -314,10 +326,10 @@ class _HierarchicalFolderPickerState extends State<HierarchicalFolderPicker> {
                     ))
               : ListView.builder(
                   padding: const EdgeInsets.symmetric(vertical: 4),
-                  itemCount: treeRows.length + 1,
+                  itemCount: treeRows.length + (widget.allowRootSelection ? 1 : 0),
                   itemBuilder: (_, idx) {
                     // Row 0: Root option (Racine de Thématiques ou Racine de Années)
-                    if (idx == 0) {
+                    if (widget.allowRootSelection && idx == 0) {
                       final isSelected = widget.selectedFolderId == rootId;
                       return InkWell(
                         onTap: () => widget.onChanged(rootId),
@@ -350,14 +362,19 @@ class _HierarchicalFolderPickerState extends State<HierarchicalFolderPicker> {
                       );
                     }
 
-                    final row = treeRows[idx - 1];
+                    final row = treeRows[widget.allowRootSelection ? idx - 1 : idx];
                     final folder = row.node;
                     final hasChildren = (_childrenByParent[folder.id]?.isNotEmpty ?? false);
                     final isExpanded = _expandedIds.contains(folder.id);
                     final isSelected = widget.selectedFolderId == folder.id;
 
                     return InkWell(
-                      onTap: () => widget.onChanged(folder.id),
+                      onTap: () {
+                        if (hasChildren && !isExpanded) {
+                          setState(() => _expandedIds.add(folder.id));
+                        }
+                        widget.onChanged(folder.id);
+                      },
                       child: Container(
                         padding: EdgeInsets.fromLTRB(10.0 + row.depth * 18.0, 7, 10, 7),
                         color: isSelected ? const Color(0xFFF97316).withValues(alpha: 0.14) : null,
@@ -387,11 +404,15 @@ class _HierarchicalFolderPickerState extends State<HierarchicalFolderPicker> {
                             else
                               const SizedBox(width: 22),
                             Icon(
-                              hasChildren && isExpanded ? Icons.folder_open_rounded : Icons.folder_rounded,
+                              !folder.isFolder
+                                  ? Icons.photo_album_outlined
+                                  : (hasChildren && isExpanded ? Icons.folder_open_rounded : Icons.folder_rounded),
                               size: 17,
                               color: isSelected
                                   ? const Color(0xFFF97316)
-                                  : (_showYears ? const Color(0xFF0EA5E9) : const Color(0xFFD97706)),
+                                  : (!folder.isFolder
+                                      ? const Color(0xFF0EA5E9)
+                                      : (_showYears ? const Color(0xFF0EA5E9) : const Color(0xFFD97706))),
                             ),
                             const SizedBox(width: 7),
                             Expanded(
