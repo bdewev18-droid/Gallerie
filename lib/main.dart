@@ -30,8 +30,8 @@ import 'widgets/viewer_management_screen.dart';
 import 'widgets/world_map_tab.dart';
 import 'widgets/world_wonders.dart';
 
-const int appBuildNumber = 48;
-const String appVersionLabel = "1.0.47";
+const int appBuildNumber = 49;
+const String appVersionLabel = "1.0.48";
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -325,6 +325,8 @@ class _HomeScreenState extends State<HomeScreen> {
   final Set<String> _deletedAlbumIds = {};
   final Map<String, String> _albumCountryIsoById = {};
   Map<String, WonderUserState> _wonderStates = {};
+  Map<String, List<String>> _franceAlbumAssignments = {};
+  Map<String, List<int>> _francePhotoAssignments = {};
 
   static const String _kPhotosWrapperId = '6cda9b888a514233bc7edbe3753a3c4a';
   static const String _kYearsRootId = '11335cb33a134da79410f393dc77c9b2';
@@ -437,6 +439,157 @@ class _HomeScreenState extends State<HomeScreen> {
     return kWorldWonders
         .where((w) => _wonderStates[w.id]?.assignedPhotoIds.contains(photoId) ?? false)
         .toList(growable: false);
+  }
+
+  void _navigateToFolderInTree(String? folderId, {required bool isYearsTree}) {
+    final chain = <AlbumNode>[];
+    if (folderId != null && folderId != _kYearsRootId && folderId != _kPhotosWrapperId) {
+      AlbumNode? cur = _nodesById[folderId];
+      final seen = <String>{};
+      while (cur != null && seen.add(cur.id)) {
+        if (cur.id == _kYearsRootId || cur.id == _kPhotosWrapperId) break;
+        chain.add(cur);
+        final pid = cur.parentId;
+        if (pid == null || pid == _kYearsRootId || pid == _kPhotosWrapperId) break;
+        cur = _nodesById[pid];
+      }
+    }
+    final ordered = chain.reversed.toList();
+    setState(() {
+      _showPreHome = false;
+      _currentIndex = isYearsTree ? 3 : 2; // 2 = Thématiques, 3 = Années
+      if (isYearsTree) {
+        _yearsNavHistory
+          ..clear()
+          ..addAll(ordered);
+      } else {
+        _navHistory
+          ..clear()
+          ..addAll(ordered);
+      }
+    });
+  }
+
+  Set<String> _getFranceZoneIdsForAlbum(String albumId) {
+    final out = <String>{};
+    for (final entry in _franceAlbumAssignments.entries) {
+      if (entry.value.contains(albumId)) out.add(entry.key);
+    }
+    return out;
+  }
+
+  Set<String> _getFranceZoneIdsForPhoto(int photoId) {
+    final out = <String>{};
+    for (final entry in _francePhotoAssignments.entries) {
+      if (entry.value.contains(photoId)) out.add(entry.key);
+    }
+    return out;
+  }
+
+  Future<void> _promptAssignAlbumToFranceZone(AlbumNode node) async {
+    final existing = _getFranceZoneIdsForAlbum(node.id);
+    final picked = await showAssignFranceZoneDialog(
+      context,
+      targetLabel: '${node.isFolder ? '📁' : '🖼️'} ${node.name}',
+      alreadyAssignedZoneIds: existing,
+    );
+    if (picked == null) return;
+
+    final next = <String, List<String>>{
+      for (final e in _franceAlbumAssignments.entries) e.key: List<String>.from(e.value),
+    };
+    final list = next.putIfAbsent(picked.id, () => <String>[]);
+    final bool added;
+    if (list.contains(node.id)) {
+      list.remove(node.id);
+      if (list.isEmpty) next.remove(picked.id);
+      added = false;
+    } else {
+      list.add(node.id);
+      added = true;
+    }
+
+    if (mounted) {
+      setState(() => _franceAlbumAssignments = next);
+    } else {
+      _franceAlbumAssignments = next;
+    }
+    await FranceAssignmentsStorage.save(next);
+    if (!mounted) return;
+    final zoneLabel = picked.kind == FranceZoneKind.department
+        ? '${picked.code} · ${picked.name}'
+        : 'Région ${picked.name}';
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(
+        backgroundColor: const Color(0xFF0F172A),
+        content: Text(
+          added
+              ? '🇫🇷 "${node.name}" associé à $zoneLabel'
+              : '🇫🇷 "${node.name}" dissocié de $zoneLabel',
+          style: const TextStyle(color: Colors.white),
+        ),
+      ),
+    );
+  }
+
+  Future<bool> _promptAssignPhotosToFranceZone(BuildContext ctx, List<PhotoItem> photos) async {
+    if (photos.isEmpty) return false;
+    final existing = photos.length == 1
+        ? _getFranceZoneIdsForPhoto(photos.first.id)
+        : const <String>{};
+    final picked = await showAssignFranceZoneDialog(
+      ctx,
+      targetLabel: photos.length == 1
+          ? photos.first.filename
+          : '${photos.length} média(s) sélectionné(s)',
+      alreadyAssignedZoneIds: existing,
+    );
+    if (picked == null) return false;
+
+    final next = <String, List<int>>{
+      for (final e in _francePhotoAssignments.entries) e.key: List<int>.from(e.value),
+    };
+    final list = next.putIfAbsent(picked.id, () => <int>[]);
+    int addedCount = 0;
+    bool removedSingle = false;
+    if (photos.length == 1 && list.contains(photos.first.id)) {
+      list.remove(photos.first.id);
+      if (list.isEmpty) next.remove(picked.id);
+      removedSingle = true;
+    } else {
+      for (final p in photos) {
+        if (!list.contains(p.id)) {
+          list.add(p.id);
+          addedCount++;
+        }
+      }
+    }
+
+    if (mounted) {
+      setState(() => _francePhotoAssignments = next);
+    } else {
+      _francePhotoAssignments = next;
+    }
+    await FrancePhotoAssignmentsStorage.save(next);
+    if (ctx.mounted) {
+      final zoneLabel = picked.kind == FranceZoneKind.department
+          ? '${picked.code} · ${picked.name}'
+          : 'Région ${picked.name}';
+      ScaffoldMessenger.maybeOf(ctx)?.showSnackBar(
+        SnackBar(
+          backgroundColor: const Color(0xFF0F172A),
+          content: Text(
+            removedSingle
+                ? '🇫🇷 Photo retirée de $zoneLabel'
+                : (addedCount > 0
+                    ? '🇫🇷 $addedCount média(s) associé(s) à $zoneLabel'
+                    : '🇫🇷 Déjà associé(s) à $zoneLabel'),
+            style: const TextStyle(color: Colors.white),
+          ),
+        ),
+      );
+    }
+    return true;
   }
 
   Future<void> _openPhotoEditor(BuildContext ctx, PhotoItem photo) async {
@@ -1204,9 +1357,12 @@ class _HomeScreenState extends State<HomeScreen> {
         _editsByPhotoId = PhotoEditService.parseFromCustomAlbums(delta.customAlbums);
         final syncedWonders = await WondersStorage.syncFromCloud(delta.customAlbums);
         await TravelJournalStorage.syncFromCloud(delta.customAlbums);
-        await FranceAssignmentsStorage.syncFromCloud(delta.customAlbums);
+        final syncedFranceAlbums = await FranceAssignmentsStorage.syncFromCloud(delta.customAlbums);
+        final syncedFrancePhotos = await FrancePhotoAssignmentsStorage.syncFromCloud(delta.customAlbums);
         if (mounted) {
           _wonderStates = syncedWonders;
+          _franceAlbumAssignments = syncedFranceAlbums;
+          _francePhotoAssignments = syncedFrancePhotos;
         }
       }
 
@@ -1218,7 +1374,8 @@ class _HomeScreenState extends State<HomeScreen> {
             PhotoEditService.isEditMetaRecord(ca) ||
             WondersStorage.isMetaRecord(ca) ||
             TravelJournalStorage.isMetaRecord(ca) ||
-            FranceAssignmentsStorage.isMetaRecord(ca)) {
+            FranceAssignmentsStorage.isMetaRecord(ca) ||
+            FrancePhotoAssignmentsStorage.isMetaRecord(ca)) {
           continue;
         }
         if (ca.parentId == _kPurgeMetaParentId || ca.id.startsWith('__purged__')) {
@@ -2283,6 +2440,8 @@ class _HomeScreenState extends State<HomeScreen> {
                   onAssignWonder: _promptAssignPhotoToWonder,
                   getEditForPhoto: (id) => _editsByPhotoId[id],
                   onEditPhoto: _openPhotoEditor,
+                  onAssignFranceZone: _promptAssignPhotosToFranceZone,
+                  getFranceZoneIdsForPhoto: _getFranceZoneIdsForPhoto,
                 ),
               ),
             );
@@ -4384,14 +4543,17 @@ class _HomeScreenState extends State<HomeScreen> {
       franceFolders: franceFolders,
       onResolveFranceZoneCounts: (albumIds, zone) {
         final expanded = expandAlbumIds(albumIds);
+        final directPhotoIds = <int>{...(_francePhotoAssignments[zone.id] ?? const <int>[])};
         final seenIds = <int>{};
         int pCount = 0;
         int vCount = 0;
         int gpsCount = 0;
 
-        if (expanded.isNotEmpty) {
+        if (expanded.isNotEmpty || directPhotoIds.isNotEmpty) {
           for (final m in _allPhotos) {
-            if (m.albums.any((a) => expanded.contains(a)) && seenIds.add(m.id)) {
+            final matchesAlbum = expanded.isNotEmpty && m.albums.any((a) => expanded.contains(a));
+            final matchesPhoto = directPhotoIds.contains(m.id);
+            if ((matchesAlbum || matchesPhoto) && seenIds.add(m.id)) {
               if (m.isVideo) {
                 vCount++;
               } else {
@@ -4422,12 +4584,15 @@ class _HomeScreenState extends State<HomeScreen> {
       },
       onOpenFranceZoneMedia: (title, albumIds, zone) {
         final expanded = expandAlbumIds(albumIds);
+        final directPhotoIds = <int>{...(_francePhotoAssignments[zone.id] ?? const <int>[])};
         final seenIds = <int>{};
         final zoneMedia = <PhotoItem>[];
 
-        if (expanded.isNotEmpty) {
+        if (expanded.isNotEmpty || directPhotoIds.isNotEmpty) {
           for (final m in _allPhotos) {
-            if (m.albums.any((a) => expanded.contains(a)) && seenIds.add(m.id)) {
+            final matchesAlbum = expanded.isNotEmpty && m.albums.any((a) => expanded.contains(a));
+            final matchesPhoto = directPhotoIds.contains(m.id);
+            if ((matchesAlbum || matchesPhoto) && seenIds.add(m.id)) {
               zoneMedia.add(m);
             }
           }
@@ -4506,6 +4671,9 @@ class _HomeScreenState extends State<HomeScreen> {
               onBulkAssignWonder: _promptBulkAssignPhotosToWonder,
               getEditForPhoto: (id) => _editsByPhotoId[id],
               onEditPhoto: _openPhotoEditor,
+              onNavigateToFolder: _navigateToFolderInTree,
+              onAssignFranceZone: _promptAssignPhotosToFranceZone,
+              getFranceZoneIdsForPhoto: _getFranceZoneIdsForPhoto,
             ),
           ),
         );
@@ -5164,6 +5332,9 @@ class _HomeScreenState extends State<HomeScreen> {
           onBulkAssignWonder: _promptBulkAssignPhotosToWonder,
           getEditForPhoto: (id) => _editsByPhotoId[id],
           onEditPhoto: _openPhotoEditor,
+          onNavigateToFolder: _navigateToFolderInTree,
+          onAssignFranceZone: _promptAssignPhotosToFranceZone,
+          getFranceZoneIdsForPhoto: _getFranceZoneIdsForPhoto,
         ),
       ),
     );
@@ -5253,6 +5424,23 @@ class _HomeScreenState extends State<HomeScreen> {
               onTap: () {
                 Navigator.of(dialogCtx).pop();
                 _promptAssignAlbumToWonder(node);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.map_outlined, color: Color(0xFF0284C7)),
+              title: const Text("Département / Région (France)", style: TextStyle(fontSize: 14)),
+              subtitle: Builder(
+                builder: (_) {
+                  final zones = _getFranceZoneIdsForAlbum(node.id);
+                  final label = zones.isNotEmpty
+                      ? '🇫🇷 ${zones.length} zone(s) assignée(s)'
+                      : 'Aucun département / région assigné';
+                  return Text(label, style: const TextStyle(fontSize: 11, color: Color(0xFF64748B)));
+                },
+              ),
+              onTap: () {
+                Navigator.of(dialogCtx).pop();
+                _promptAssignAlbumToFranceZone(node);
               },
             ),
             ListTile(
@@ -5904,6 +6092,8 @@ class _HomeScreenState extends State<HomeScreen> {
         onBulkAssignWonder: _promptBulkAssignPhotosToWonder,
         getEditForPhoto: (id) => _editsByPhotoId[id],
         onEditPhoto: _openPhotoEditor,
+        onAssignFranceZone: _promptAssignPhotosToFranceZone,
+        getFranceZoneIdsForPhoto: _getFranceZoneIdsForPhoto,
       ),
       onOpenPhoto: (photo, allPersonPhotos) {
         final idx = allPersonPhotos.indexWhere((p) => p.id == photo.id);
@@ -5926,6 +6116,8 @@ class _HomeScreenState extends State<HomeScreen> {
               onAssignWonder: _promptAssignPhotoToWonder,
               getEditForPhoto: (id) => _editsByPhotoId[id],
               onEditPhoto: _openPhotoEditor,
+              onAssignFranceZone: _promptAssignPhotosToFranceZone,
+              getFranceZoneIdsForPhoto: _getFranceZoneIdsForPhoto,
             ),
           ),
         );
@@ -6740,6 +6932,9 @@ class PhotoGridScreen extends StatefulWidget {
   final Future<bool> Function(BuildContext context, List<PhotoItem> photos)? onBulkAssignWonder;
   final PhotoEditSettings? Function(int photoId)? getEditForPhoto;
   final Future<void> Function(BuildContext context, PhotoItem photo)? onEditPhoto;
+  final void Function(String? folderId, {required bool isYearsTree})? onNavigateToFolder;
+  final Future<bool> Function(BuildContext context, List<PhotoItem> photos)? onAssignFranceZone;
+  final Set<String> Function(int photoId)? getFranceZoneIdsForPhoto;
 
   const PhotoGridScreen({
     super.key,
@@ -6770,6 +6965,9 @@ class PhotoGridScreen extends StatefulWidget {
     this.onBulkAssignWonder,
     this.getEditForPhoto,
     this.onEditPhoto,
+    this.onNavigateToFolder,
+    this.onAssignFranceZone,
+    this.getFranceZoneIdsForPhoto,
   });
 
   @override
@@ -6900,6 +7098,130 @@ class _PhotoGridScreenState extends State<PhotoGridScreen> {
     }
   }
 
+  Widget _buildAlbumBreadcrumbBar(BuildContext context) {
+    final albumId = widget.albumId;
+    if (albumId == null) return const SizedBox.shrink();
+    final current = widget.nodesById[albumId];
+    if (current == null) return const SizedBox.shrink();
+
+    const yearsRootId = '11335cb33a134da79410f393dc77c9b2';
+    const photosWrapperId = '6cda9b888a514233bc7edbe3753a3c4a';
+
+    final ancestors = <AlbumNode>[];
+    bool isYearsTree = false;
+    AlbumNode? cur = current;
+    final seen = <String>{};
+    while (cur != null && seen.add(cur.id)) {
+      if (cur.id == yearsRootId) {
+        isYearsTree = true;
+        break;
+      }
+      if (cur.id != albumId && cur.id != photosWrapperId) {
+        ancestors.add(cur);
+      }
+      final pid = cur.parentId;
+      if (pid == null) break;
+      if (pid == yearsRootId) {
+        isYearsTree = true;
+        break;
+      }
+      if (pid == photosWrapperId) break;
+      cur = widget.nodesById[pid];
+    }
+    final orderedAncestors = ancestors.reversed.toList();
+    final canNavigate = widget.onNavigateToFolder != null;
+
+    Widget buildCrumb({
+      required String label,
+      IconData? icon,
+      bool isCurrent = false,
+      VoidCallback? onTap,
+    }) {
+      return InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+          decoration: BoxDecoration(
+            color: isCurrent ? const Color(0xFFFFF7ED) : Colors.transparent,
+            borderRadius: BorderRadius.circular(8),
+            border: isCurrent ? Border.all(color: const Color(0xFFFDBA74)) : null,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (icon != null) ...[
+                Icon(
+                  icon,
+                  size: 13.5,
+                  color: isCurrent ? const Color(0xFFEA580C) : const Color(0xFF64748B),
+                ),
+                const SizedBox(width: 4),
+              ],
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: isCurrent ? FontWeight.w700 : FontWeight.w600,
+                  color: isCurrent
+                      ? const Color(0xFFEA580C)
+                      : (onTap != null ? const Color(0xFF0369A1) : const Color(0xFF475569)),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: const BoxDecoration(
+        color: Color(0xFFFFFBF2),
+        border: Border(bottom: BorderSide(color: Color(0xFFF1E6D2))),
+      ),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: [
+            buildCrumb(
+              label: isYearsTree ? 'Années' : 'Thématiques',
+              icon: isYearsTree ? Icons.calendar_month_outlined : Icons.backpack_outlined,
+              onTap: canNavigate
+                  ? () {
+                      Navigator.of(context).pop();
+                      widget.onNavigateToFolder!(null, isYearsTree: isYearsTree);
+                    }
+                  : null,
+            ),
+            for (final parent in orderedAncestors) ...[
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 2),
+                child: Icon(Icons.chevron_right_rounded, size: 15, color: Color(0xFF94A3B8)),
+              ),
+              buildCrumb(
+                label: parent.name,
+                icon: Icons.folder_outlined,
+                onTap: canNavigate
+                    ? () {
+                        Navigator.of(context).pop();
+                        widget.onNavigateToFolder!(parent.id, isYearsTree: isYearsTree);
+                      }
+                    : null,
+              ),
+            ],
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 2),
+              child: Icon(Icons.chevron_right_rounded, size: 15, color: Color(0xFF94A3B8)),
+            ),
+            buildCrumb(label: current.name, isCurrent: true),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -7020,6 +7342,7 @@ class _PhotoGridScreenState extends State<PhotoGridScreen> {
                 ],
               ),
             ),
+          _buildAlbumBreadcrumbBar(context),
           Expanded(
             child: PhotoGridBody(
               photos: widget.photos,
@@ -7059,6 +7382,8 @@ class _PhotoGridScreenState extends State<PhotoGridScreen> {
               onBulkAssignWonder: widget.onBulkAssignWonder,
               getEditForPhoto: widget.getEditForPhoto,
               onEditPhoto: widget.onEditPhoto,
+              onAssignFranceZone: widget.onAssignFranceZone,
+              getFranceZoneIdsForPhoto: widget.getFranceZoneIdsForPhoto,
             ),
           ),
         ],
@@ -7091,6 +7416,8 @@ class PhotoGridBody extends StatefulWidget {
   final Future<bool> Function(BuildContext context, List<PhotoItem> photos)? onBulkAssignWonder;
   final PhotoEditSettings? Function(int photoId)? getEditForPhoto;
   final Future<void> Function(BuildContext context, PhotoItem photo)? onEditPhoto;
+  final Future<bool> Function(BuildContext context, List<PhotoItem> photos)? onAssignFranceZone;
+  final Set<String> Function(int photoId)? getFranceZoneIdsForPhoto;
 
   const PhotoGridBody({
     super.key,
@@ -7117,6 +7444,8 @@ class PhotoGridBody extends StatefulWidget {
     this.onBulkAssignWonder,
     this.getEditForPhoto,
     this.onEditPhoto,
+    this.onAssignFranceZone,
+    this.getFranceZoneIdsForPhoto,
   });
 
   @override
@@ -8022,6 +8351,7 @@ class _PhotoGridBodyState extends State<PhotoGridBody> {
                       final canAlbum = widget.onAssignAlbum != null || widget.onBulkAssignAlbum != null;
                       final imageCount = selectedPhotos.where((p) => !p.isVideo).length;
                       final canWonder = widget.onBulkAssignWonder != null && imageCount > 0;
+                      final canFrance = widget.onAssignFranceZone != null && selectedPhotos.isNotEmpty;
                       final canDelete = widget.onDeletePhoto != null || widget.onBulkDeletePhotos != null;
                       final buttons = <Widget>[
                         if (canAlbum)
@@ -8030,14 +8360,14 @@ class _PhotoGridBodyState extends State<PhotoGridBody> {
                               style: OutlinedButton.styleFrom(
                                 foregroundColor: const Color(0xFF0EA5E9),
                                 side: const BorderSide(color: Color(0xFFF97316)),
-                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 11),
+                                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 11),
                                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                               ),
                               onPressed: () => _promptBulkAssignAlbum(barCtx, selectedPhotos),
-                              icon: const Icon(Icons.create_new_folder_outlined, size: 16),
+                              icon: const Icon(Icons.create_new_folder_outlined, size: 15),
                               label: FittedBox(
                                 fit: BoxFit.scaleDown,
-                                child: Text('Album (${selectedPhotos.length})', style: const TextStyle(fontSize: 12.5)),
+                                child: Text('Album (${selectedPhotos.length})', style: const TextStyle(fontSize: 12)),
                               ),
                             ),
                           ),
@@ -8048,7 +8378,7 @@ class _PhotoGridBodyState extends State<PhotoGridBody> {
                                 foregroundColor: const Color(0xFFD97706),
                                 backgroundColor: const Color(0xFFFFFBEB),
                                 side: const BorderSide(color: Color(0xFFF59E0B)),
-                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 11),
+                                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 11),
                                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                               ),
                               onPressed: () async {
@@ -8060,10 +8390,36 @@ class _PhotoGridBodyState extends State<PhotoGridBody> {
                                   });
                                 }
                               },
-                              icon: const Icon(Icons.account_balance_rounded, size: 16),
+                              icon: const Icon(Icons.account_balance_rounded, size: 15),
                               label: FittedBox(
                                 fit: BoxFit.scaleDown,
-                                child: Text('Merveille ($imageCount)', style: const TextStyle(fontSize: 12.5)),
+                                child: Text('Merveille ($imageCount)', style: const TextStyle(fontSize: 12)),
+                              ),
+                            ),
+                          ),
+                        if (canFrance)
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: const Color(0xFF0284C7),
+                                backgroundColor: const Color(0xFFF0F9FF),
+                                side: const BorderSide(color: Color(0xFF38BDF8)),
+                                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 11),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                              ),
+                              onPressed: () async {
+                                final assigned = await widget.onAssignFranceZone!(barCtx, selectedPhotos);
+                                if (assigned && mounted) {
+                                  setState(() {
+                                    _isSelectionMode = false;
+                                    _selectedPhotoIds.clear();
+                                  });
+                                }
+                              },
+                              icon: const Icon(Icons.location_on_outlined, size: 15),
+                              label: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text('France (${selectedPhotos.length})', style: const TextStyle(fontSize: 12)),
                               ),
                             ),
                           ),
@@ -8073,14 +8429,14 @@ class _PhotoGridBodyState extends State<PhotoGridBody> {
                               style: FilledButton.styleFrom(
                                 backgroundColor: const Color(0xFFEF4444),
                                 foregroundColor: Colors.white,
-                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 11),
+                                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 11),
                                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                               ),
                               onPressed: () => _confirmBulkDelete(barCtx, selectedPhotos),
-                              icon: const Icon(Icons.delete_outline, size: 16),
+                              icon: const Icon(Icons.delete_outline, size: 15),
                               label: FittedBox(
                                 fit: BoxFit.scaleDown,
-                                child: Text('Corbeille (${selectedPhotos.length})', style: const TextStyle(fontSize: 12.5)),
+                                child: Text('Suppr. (${selectedPhotos.length})', style: const TextStyle(fontSize: 12)),
                               ),
                             ),
                           ),
@@ -8179,6 +8535,8 @@ class _PhotoGridBodyState extends State<PhotoGridBody> {
           onAssignWonder: widget.onAssignWonder,
           getEditForPhoto: widget.getEditForPhoto,
           onEditPhoto: widget.onEditPhoto,
+          onAssignFranceZone: widget.onAssignFranceZone,
+          getFranceZoneIdsForPhoto: widget.getFranceZoneIdsForPhoto,
         ),
       ),
     );
@@ -9523,6 +9881,8 @@ class _FullScreenPhotoViewer extends StatefulWidget {
   final Future<void> Function(BuildContext context, PhotoItem photo)? onAssignWonder;
   final PhotoEditSettings? Function(int photoId)? getEditForPhoto;
   final Future<void> Function(BuildContext context, PhotoItem photo)? onEditPhoto;
+  final Future<bool> Function(BuildContext context, List<PhotoItem> photos)? onAssignFranceZone;
+  final Set<String> Function(int photoId)? getFranceZoneIdsForPhoto;
 
   const _FullScreenPhotoViewer({
     required this.photos,
@@ -9539,6 +9899,8 @@ class _FullScreenPhotoViewer extends StatefulWidget {
     this.onAssignWonder,
     this.getEditForPhoto,
     this.onEditPhoto,
+    this.onAssignFranceZone,
+    this.getFranceZoneIdsForPhoto,
   });
 
   @override
@@ -10006,6 +10368,27 @@ class _FullScreenPhotoViewerState extends State<_FullScreenPhotoViewer> {
                                 ),
                                 onPressed: () async {
                                   await widget.onEditPhoto!(context, currentPhoto);
+                                  if (mounted) setState(() {});
+                                },
+                              );
+                            },
+                          ),
+                        if (widget.onAssignFranceZone != null)
+                          Builder(
+                            builder: (_) {
+                              final zones = widget.getFranceZoneIdsForPhoto?.call(currentPhoto.id) ?? const <String>{};
+                              final hasZone = zones.isNotEmpty;
+                              return IconButton(
+                                tooltip: hasZone
+                                    ? 'France : ${zones.length} zone(s) assignée(s)'
+                                    : 'Associer à un département / région (France)',
+                                icon: Icon(
+                                  Icons.location_on_outlined,
+                                  color: hasZone ? const Color(0xFF38BDF8) : Colors.white70,
+                                  size: 21,
+                                ),
+                                onPressed: () async {
+                                  await widget.onAssignFranceZone!(context, [currentPhoto]);
                                   if (mounted) setState(() {});
                                 },
                               );

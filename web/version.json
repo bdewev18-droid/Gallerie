@@ -1,6 +1,6 @@
 {
-  "version": "1.0.47",
-  "buildNumber": 48,
+  "version": "1.0.48",
+  "buildNumber": 49,
   "apkUrl": "https://github.com/bdewev18-droid/Gallerie/releases/latest/download/app-release.apk",
-  "releaseNotes": "v1.0.47 : Synchronisation Supabase Cloud (avec migration automatique) des Merveilles du monde, Récits de voyage et Régions/Départements de France ; onglet « Flux » renommé et placé en 1re position ; découpage Régions / Départements de France intégré automatiquement au zoom sur la carte des pays (sans bouton supplémentaire)."
+  "releaseNotes": "v1.0.48 : Fil d'Ariane cliquable en haut de chaque album pour remonter directement aux dossiers parents (Années / Thématiques) ; assignation d'un album ou de photos (unitaire et sélection multiple) à un couple Département / Région de France avec synchronisation Supabase Cloud."
 }

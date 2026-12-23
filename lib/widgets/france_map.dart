@@ -203,7 +203,7 @@ class FranceAssignmentsStorage {
 
   static Map<String, List<String>> parseFromCustomAlbums(List<CustomAlbumRecord> records) {
     for (final ca in records.reversed) {
-      if (ca.id == metaRecordId || ca.parentId == metaParentId) {
+      if (ca.id == metaRecordId) {
         if (ca.isDeleted) return {};
         try {
           return decode(ca.name);
@@ -298,6 +298,374 @@ class FranceAssignmentsStorage {
     await save(merged, pushCloud: needsCloudPush);
     return merged;
   }
+}
+
+class FrancePhotoAssignmentsStorage {
+  static const String _prefsKey = 'france_zone_photo_assignments_v1';
+  static const String metaParentId = '__france_meta__';
+  static const String metaRecordId = '__france__photo_assignments';
+
+  static bool isMetaRecord(CustomAlbumRecord ca) {
+    return ca.id == metaRecordId || ca.parentId == metaParentId;
+  }
+
+  static Map<String, List<int>> decode(String raw) {
+    if (raw.isEmpty) return {};
+    final decoded = jsonDecode(raw) as Map<String, dynamic>;
+    final out = <String, List<int>>{};
+    for (final entry in decoded.entries) {
+      final list = entry.value;
+      if (list is List) {
+        final ids = list
+            .map((e) => e is int ? e : int.tryParse('$e'))
+            .whereType<int>()
+            .toSet()
+            .toList();
+        if (ids.isNotEmpty) {
+          out[entry.key] = ids;
+        }
+      }
+    }
+    return out;
+  }
+
+  static String encode(Map<String, List<int>> data) {
+    final cleaned = <String, List<int>>{};
+    for (final entry in data.entries) {
+      final ids = entry.value.toSet().toList();
+      if (ids.isNotEmpty) {
+        cleaned[entry.key] = ids;
+      }
+    }
+    return jsonEncode(cleaned);
+  }
+
+  static Map<String, List<int>> parseFromCustomAlbums(List<CustomAlbumRecord> records) {
+    for (final ca in records.reversed) {
+      if (ca.id == metaRecordId) {
+        if (ca.isDeleted) return {};
+        try {
+          return decode(ca.name);
+        } catch (_) {
+          return {};
+        }
+      }
+    }
+    return {};
+  }
+
+  static Future<Map<String, List<int>>> load() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_prefsKey);
+      if (raw == null || raw.isEmpty) return {};
+      return decode(raw);
+    } catch (_) {
+      return {};
+    }
+  }
+
+  static Future<void> save(Map<String, List<int>> assignments, {bool pushCloud = true}) async {
+    final encoded = encode(assignments);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_prefsKey, encoded);
+    } catch (_) {}
+    if (pushCloud) {
+      try {
+        await CloudSyncService.createCustomAlbum(
+          id: metaRecordId,
+          name: encoded,
+          parentId: metaParentId,
+          isFolder: false,
+          isDeleted: false,
+        );
+      } catch (_) {}
+    }
+  }
+
+  static Future<Map<String, List<int>>> syncFromCloud(List<CustomAlbumRecord> records) async {
+    final local = await load();
+    final cloud = parseFromCustomAlbums(records);
+    if (cloud.isEmpty && local.isNotEmpty) {
+      await save(local, pushCloud: true);
+      return local;
+    }
+    if (local.isEmpty && cloud.isNotEmpty) {
+      await save(cloud, pushCloud: false);
+      return cloud;
+    }
+    final merged = <String, List<int>>{
+      for (final e in cloud.entries) e.key: List<int>.from(e.value),
+    };
+    bool needsCloudPush = false;
+    for (final entry in local.entries) {
+      final existing = merged[entry.key] ?? <int>[];
+      final union = <int>{...existing, ...entry.value}.toList();
+      if (union.length > existing.length) {
+        merged[entry.key] = union;
+        needsCloudPush = true;
+      }
+    }
+    await save(merged, pushCloud: needsCloudPush);
+    return merged;
+  }
+}
+
+/// Dialog de sélection d'un couple Département / Région de France (pour un album ou des photos).
+Future<FranceZoneGeo?> showAssignFranceZoneDialog(
+  BuildContext context, {
+  required String targetLabel,
+  required Set<String> alreadyAssignedZoneIds,
+}) async {
+  final results = await Future.wait([
+    FranceGeoLoader.loadRegions(),
+    FranceGeoLoader.loadDepartments(),
+  ]);
+  if (!context.mounted) return null;
+
+  final regions = List<FranceZoneGeo>.from(results[0])
+    ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+  final departments = List<FranceZoneGeo>.from(results[1])
+    ..sort((a, b) => a.code.compareTo(b.code));
+  final regionByCode = {for (final r in regions) r.code: r};
+  final deptsByRegion = <String, List<FranceZoneGeo>>{};
+  for (final d in departments) {
+    final rCode = d.regionCode ?? '';
+    deptsByRegion.putIfAbsent(rCode, () => []).add(d);
+  }
+
+  String query = '';
+  String? selectedRegionFilter;
+
+  return showDialog<FranceZoneGeo>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setDialogState) {
+        final q = query.trim().toLowerCase();
+        final rows = <({bool isHeader, String? headerTitle, FranceZoneGeo? zone, String? regionName})>[];
+
+        for (final reg in regions) {
+          if (selectedRegionFilter != null && reg.code != selectedRegionFilter) continue;
+          final childDepts = deptsByRegion[reg.code] ?? const <FranceZoneGeo>[];
+          final regMatches = q.isEmpty || reg.name.toLowerCase().contains(q);
+          final matchingDepts = q.isEmpty
+              ? childDepts
+              : childDepts.where((d) {
+                  return d.name.toLowerCase().contains(q) ||
+                      d.code.toLowerCase().contains(q) ||
+                      reg.name.toLowerCase().contains(q);
+                }).toList();
+
+          if (!regMatches && matchingDepts.isEmpty) continue;
+
+          rows.add((isHeader: true, headerTitle: reg.name, zone: reg, regionName: reg.name));
+          for (final d in matchingDepts) {
+            rows.add((
+              isHeader: false,
+              headerTitle: null,
+              zone: d,
+              regionName: regionByCode[d.regionCode]?.name ?? reg.name,
+            ));
+          }
+        }
+
+        return AlertDialog(
+          backgroundColor: Colors.white,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+          title: Row(
+            children: [
+              const Text('🇫🇷', style: TextStyle(fontSize: 20)),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Associer à un département / région',
+                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: Color(0xFF1E293B)),
+                    ),
+                    Text(
+                      targetLabel,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 11.5, color: Color(0xFF64748B)),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          content: SizedBox(
+            width: 440,
+            height: 430,
+            child: Column(
+              children: [
+                TextField(
+                  autofocus: false,
+                  onChanged: (v) => setDialogState(() => query = v),
+                  style: const TextStyle(fontSize: 13),
+                  decoration: InputDecoration(
+                    hintText: 'Rechercher (ex. 75, Paris, Vendée, Bretagne...)',
+                    hintStyle: const TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
+                    prefixIcon: const Icon(Icons.search_rounded, size: 18),
+                    isDense: true,
+                    filled: true,
+                    fillColor: const Color(0xFFF8FAFC),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                SizedBox(
+                  height: 32,
+                  child: ListView(
+                    scrollDirection: Axis.horizontal,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: ChoiceChip(
+                          label: const Text('Toutes les régions', style: TextStyle(fontSize: 11)),
+                          selected: selectedRegionFilter == null,
+                          visualDensity: VisualDensity.compact,
+                          onSelected: (_) => setDialogState(() => selectedRegionFilter = null),
+                        ),
+                      ),
+                      ...regions.map(
+                        (r) => Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: ChoiceChip(
+                            label: Text(r.name, style: const TextStyle(fontSize: 11)),
+                            selected: selectedRegionFilter == r.code,
+                            visualDensity: VisualDensity.compact,
+                            onSelected: (_) => setDialogState(
+                              () => selectedRegionFilter = selectedRegionFilter == r.code ? null : r.code,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Expanded(
+                  child: rows.isEmpty
+                      ? const Center(
+                          child: Text(
+                            'Aucun département ou région trouvé',
+                            style: TextStyle(fontSize: 12.5, color: Color(0xFF94A3B8)),
+                          ),
+                        )
+                      : ListView.builder(
+                          itemCount: rows.length,
+                          itemBuilder: (_, idx) {
+                            final row = rows[idx];
+                            final zone = row.zone!;
+                            final isAssigned = alreadyAssignedZoneIds.contains(zone.id);
+
+                            if (row.isHeader) {
+                              return InkWell(
+                                borderRadius: BorderRadius.circular(8),
+                                onTap: () => Navigator.of(ctx).pop(zone),
+                                child: Container(
+                                  margin: const EdgeInsets.only(top: 6, bottom: 2),
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                                  decoration: BoxDecoration(
+                                    color: isAssigned ? const Color(0xFFECFDF5) : const Color(0xFFF0F9FF),
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(
+                                      color: isAssigned ? const Color(0xFF6EE7B7) : const Color(0xFFBAE6FD),
+                                    ),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      const Icon(Icons.map_rounded, size: 15, color: Color(0xFF0284C7)),
+                                      const SizedBox(width: 7),
+                                      Expanded(
+                                        child: Text(
+                                          'Région · ${zone.name}',
+                                          style: const TextStyle(
+                                            fontSize: 12.5,
+                                            fontWeight: FontWeight.w800,
+                                            color: Color(0xFF0369A1),
+                                          ),
+                                        ),
+                                      ),
+                                      if (isAssigned)
+                                        const Text(
+                                          'Associé ✓',
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w700,
+                                            color: Color(0xFF059669),
+                                          ),
+                                        )
+                                      else
+                                        const Text(
+                                          'Toute la région',
+                                          style: TextStyle(fontSize: 10.5, color: Color(0xFF0284C7)),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                              );
+                            }
+
+                            return ListTile(
+                              dense: true,
+                              visualDensity: VisualDensity.compact,
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 0),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                              tileColor: isAssigned ? const Color(0xFFECFDF5) : null,
+                              leading: Container(
+                                width: 32,
+                                alignment: Alignment.center,
+                                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+                                decoration: BoxDecoration(
+                                  color: isAssigned ? const Color(0xFF10B981) : const Color(0xFFE2E8F0),
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  zone.code,
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w800,
+                                    color: isAssigned ? Colors.white : const Color(0xFF334155),
+                                  ),
+                                ),
+                              ),
+                              title: Text(
+                                zone.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                              ),
+                              subtitle: Text(
+                                row.regionName ?? '',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 11, color: Color(0xFF64748B)),
+                              ),
+                              trailing: isAssigned
+                                  ? const Icon(Icons.check_circle_rounded, size: 18, color: Color(0xFF10B981))
+                                  : const Icon(Icons.add_circle_outline_rounded, size: 18, color: Color(0xFF94A3B8)),
+                              onTap: () => Navigator.of(ctx).pop(zone),
+                            );
+                          },
+                        ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Fermer'),
+            ),
+          ],
+        );
+      },
+    ),
+  );
 }
 
 Future<String?> showPickFranceFolderDialog(
