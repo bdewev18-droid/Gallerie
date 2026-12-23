@@ -30,8 +30,8 @@ import 'widgets/viewer_management_screen.dart';
 import 'widgets/world_map_tab.dart';
 import 'widgets/world_wonders.dart';
 
-const int appBuildNumber = 50;
-const String appVersionLabel = "1.0.49";
+const int appBuildNumber = 51;
+const String appVersionLabel = "1.0.50";
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -1913,6 +1913,39 @@ class _HomeScreenState extends State<HomeScreen> {
     await ShareService.deleteShare(shareId);
   }
 
+  Future<bool> _notifyAdminsAlbumAvailable(AlbumNode node) async {
+    final notif = await NotificationService.createAlbumNotification(
+      albumId: node.id,
+      albumName: node.name,
+      isFolder: node.isFolder,
+      createdByEmail: _auth.email,
+      createdByName: _auth.shortLabel,
+      action: 'shared',
+    );
+    if (notif != null && mounted) {
+      setState(() {
+        _adminNotifications = [
+          notif,
+          ..._adminNotifications.where((n) => n.id != notif.id),
+        ];
+      });
+    }
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: const Color(0xFF1E293B),
+          content: Text(
+            notif != null
+                ? '🔔 Notification envoyée aux administrateurs : « ${node.name} » est disponible !'
+                : '⚠ Impossible d\'envoyer la notification (vérifiez la connexion Supabase).',
+            style: const TextStyle(color: Colors.white, fontSize: 12),
+          ),
+        ),
+      );
+    }
+    return notif != null;
+  }
+
   void _openShareDialogForAlbum(AlbumNode node) {
     final cover = _getCoverPhotoForNode(node, isVideoMode: false) ?? _getCoverPhotoForNode(node, isVideoMode: true);
     showDialog<void>(
@@ -1927,6 +1960,7 @@ class _HomeScreenState extends State<HomeScreen> {
         onSaveShare: _saveShareRecord,
         onDeleteShare: _deleteShareRecord,
         onAddViewer: _saveViewerProfile,
+        onNotifyAdmins: () => _notifyAdminsAlbumAvailable(node),
       ),
     );
   }
@@ -3240,8 +3274,8 @@ class _HomeScreenState extends State<HomeScreen> {
                               Expanded(
                                 child: Text(
                                   unreadNotifs.length == 1
-                                      ? '${unreadNotifs.first.createdByName} a créé l\'album « ${unreadNotifs.first.albumName} »'
-                                      : '${unreadNotifs.length} nouveaux albums créés par les admins',
+                                      ? unreadNotifs.first.summaryText
+                                      : '${unreadNotifs.length} nouvelles notifications admins',
                                   maxLines: 2,
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: Color(0xFF9A3412)),

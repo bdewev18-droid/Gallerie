@@ -13,6 +13,7 @@ class ShareDialog extends StatefulWidget {
   final Future<void> Function(ShareRecord record) onSaveShare;
   final Future<void> Function(String shareId) onDeleteShare;
   final Future<void> Function(ViewerProfile viewer) onAddViewer;
+  final Future<bool> Function()? onNotifyAdmins;
 
   const ShareDialog({
     super.key,
@@ -25,6 +26,7 @@ class ShareDialog extends StatefulWidget {
     required this.onSaveShare,
     required this.onDeleteShare,
     required this.onAddViewer,
+    this.onNotifyAdmins,
   });
 
   @override
@@ -37,6 +39,8 @@ class _ShareDialogState extends State<ShareDialog> {
   late List<ViewerProfile> _viewers;
   late List<ViewerGroup> _groups;
   bool _isSaving = false;
+  bool _isNotifyingAdmins = false;
+  bool _adminsNotified = false;
   bool _copied = false;
   bool _showQuickAddViewer = false;
   final TextEditingController _quickEmailCtrl = TextEditingController();
@@ -132,6 +136,20 @@ class _ShareDialogState extends State<ShareDialog> {
     );
     final uri = Uri.parse(waUrl);
     await launchUrl(uri, mode: LaunchMode.externalApplication);
+  }
+
+  Future<void> _handleNotifyAdmins() async {
+    if (widget.onNotifyAdmins == null || _isNotifyingAdmins) return;
+    setState(() => _isNotifyingAdmins = true);
+    try {
+      final ok = await widget.onNotifyAdmins!();
+      if (!mounted) return;
+      if (ok) {
+        setState(() => _adminsNotified = true);
+      }
+    } finally {
+      if (mounted) setState(() => _isNotifyingAdmins = false);
+    }
   }
 
   Future<void> _handleQuickAddViewer() async {
@@ -236,6 +254,95 @@ class _ShareDialogState extends State<ShareDialog> {
                   ),
                 ),
                 const SizedBox(height: 12),
+              ],
+
+              // Section Partager aux administrateurs (Notification in-app)
+              if (!isPhoto && widget.onNotifyAdmins != null) ...[
+                Builder(
+                  builder: (_) {
+                    final adminNames = widget.shareState.adminsList
+                        .map((a) => a.name.trim())
+                        .where((n) => n.isNotEmpty)
+                        .toList();
+                    final labelNames = adminNames.isNotEmpty
+                        ? adminNames.join(', ')
+                        : 'Benjamin, Chloé, Émeline';
+                    return Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: _adminsNotified ? const Color(0xFFECFDF5) : const Color(0xFFFFF7ED),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: _adminsNotified ? const Color(0xFF6EE7B7) : const Color(0xFFFDBA74),
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(
+                                _adminsNotified
+                                    ? Icons.check_circle_rounded
+                                    : Icons.notifications_active_rounded,
+                                size: 17,
+                                color: _adminsNotified ? const Color(0xFF059669) : const Color(0xFFEA580C),
+                              ),
+                              const SizedBox(width: 6),
+                              const Expanded(
+                                child: Text(
+                                  'PARTAGER AUX ADMINISTRATEURS',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: 0.7,
+                                    color: Color(0xFF9A3412),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'Envoyer une notification dans l\'app à $labelNames pour indiquer que l\'album est disponible.',
+                            style: const TextStyle(fontSize: 11.5, color: Color(0xFF64748B)),
+                          ),
+                          const SizedBox(height: 8),
+                          FilledButton.icon(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: _adminsNotified
+                                  ? const Color(0xFF10B981)
+                                  : const Color(0xFFF97316),
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(vertical: 10),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
+                            onPressed: (_isNotifyingAdmins || _adminsNotified) ? null : _handleNotifyAdmins,
+                            icon: _isNotifyingAdmins
+                                ? const SizedBox(
+                                    width: 15,
+                                    height: 15,
+                                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                                  )
+                                : Icon(
+                                    _adminsNotified
+                                        ? Icons.check_rounded
+                                        : Icons.notifications_active_rounded,
+                                    size: 17,
+                                  ),
+                            label: Text(
+                              _adminsNotified
+                                  ? 'Notification envoyée aux admins !'
+                                  : 'Notifier les admins ($labelNames)',
+                              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+                const SizedBox(height: 14),
               ],
 
               // Section Groupes

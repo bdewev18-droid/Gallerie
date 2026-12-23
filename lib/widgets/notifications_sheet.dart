@@ -91,7 +91,7 @@ class NotificationsSheet extends StatelessWidget {
                     ),
                     SizedBox(height: 4),
                     Text(
-                      'Vous serez prévenu ici dès qu\'un autre administrateur crée un nouvel album.',
+                      'Vous serez prévenu ici dès qu\'un autre administrateur crée ou partage un album.',
                       textAlign: TextAlign.center,
                       style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
                     ),
@@ -159,11 +159,16 @@ class NotificationsSheet extends StatelessWidget {
                                             text: n.createdByName,
                                             style: const TextStyle(fontWeight: FontWeight.w800),
                                           ),
-                                          TextSpan(text: ' a créé $kindLabel '),
+                                          TextSpan(text: n.isShared ? ' a partagé $kindLabel ' : ' a créé $kindLabel '),
                                           TextSpan(
                                             text: '« ${n.albumName} »',
                                             style: const TextStyle(fontWeight: FontWeight.w700, color: Color(0xFFEA580C)),
                                           ),
+                                          if (n.isShared)
+                                            const TextSpan(
+                                              text: ' · disponible',
+                                              style: TextStyle(fontWeight: FontWeight.w600, color: Color(0xFF059669)),
+                                            ),
                                         ],
                                       ),
                                     ),

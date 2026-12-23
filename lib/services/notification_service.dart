@@ -10,6 +10,7 @@ class AdminNotification {
   final String createdByName;
   final DateTime createdAt;
   final List<String> readByEmails;
+  final String action; // 'created' | 'shared'
 
   const AdminNotification({
     required this.id,
@@ -20,7 +21,18 @@ class AdminNotification {
     required this.createdByName,
     required this.createdAt,
     this.readByEmails = const [],
+    this.action = 'created',
   });
+
+  bool get isShared => action == 'shared';
+
+  String get summaryText {
+    final kindLabel = isFolder ? 'le dossier' : 'l\'album';
+    if (isShared) {
+      return '$createdByName a partagé $kindLabel « $albumName » · disponible';
+    }
+    return '$createdByName a créé $kindLabel « $albumName »';
+  }
 
   bool isVisibleForAdmin(String? currentEmail) {
     final norm = currentEmail?.trim().toLowerCase() ?? '';
@@ -46,6 +58,7 @@ class AdminNotification {
       createdByName: createdByName,
       createdAt: createdAt,
       readByEmails: next.toList(),
+      action: action,
     );
   }
 
@@ -65,6 +78,7 @@ class AdminNotification {
       createdByName: createdByName,
       createdAt: createdAt,
       readByEmails: next,
+      action: action,
     );
   }
 
@@ -77,6 +91,7 @@ class AdminNotification {
         'createdByName': createdByName.trim(),
         'createdAt': createdAt.toUtc().toIso8601String(),
         'readByEmails': readByEmails.map((e) => e.trim().toLowerCase()).toSet().toList(),
+        'action': action,
       };
 
   static AdminNotification? tryParse(String raw, {String? fallbackId, DateTime? fallbackDate}) {
@@ -97,6 +112,7 @@ class AdminNotification {
         final readBy = rawRead is List
             ? rawRead.map((e) => e.toString().trim().toLowerCase()).where((e) => e.isNotEmpty).toList()
             : <String>[];
+        final rawAction = (decoded['action'] as String? ?? 'created').trim();
         return AdminNotification(
           id: id,
           albumId: albumId,
@@ -106,6 +122,7 @@ class AdminNotification {
           createdByName: createdByName.isNotEmpty ? createdByName : 'Un admin',
           createdAt: createdAt,
           readByEmails: readBy,
+          action: rawAction == 'shared' ? 'shared' : 'created',
         );
       }
     } catch (_) {}
@@ -150,6 +167,7 @@ class NotificationService {
     required bool isFolder,
     required String? createdByEmail,
     required String? createdByName,
+    String action = 'created',
   }) async {
     final now = DateTime.now().toUtc();
     final email = (createdByEmail ?? '').trim().toLowerCase();
@@ -166,6 +184,7 @@ class NotificationService {
       createdByName: name,
       createdAt: now,
       readByEmails: email.isNotEmpty ? [email] : const [],
+      action: action,
     );
     final ok = await CloudSyncService.createCustomAlbum(
       id: '__notif__$notifId',

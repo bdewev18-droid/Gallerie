@@ -1,6 +1,6 @@
 {
-  "version": "1.0.49",
-  "buildNumber": 50,
+  "version": "1.0.50",
+  "buildNumber": 51,
   "apkUrl": "https://github.com/bdewev18-droid/Gallerie/releases/latest/download/app-release.apk",
-  "releaseNotes": "v1.0.49 : Duplication in-app de photos vers un autre album (unitaire et sélection multiple, sans copie Drive) avec sélecteur hiérarchique ; notation simplifiée en étoile unique (2 états) avec migration des anciennes notes et étoile automatique sur Pays & Meilleures ; section HP « Photos à ranger » réservée à Benjamin admin."
+  "releaseNotes": "v1.0.50 : Bouton « Partager aux administrateurs (Benjamin, Chloé, Émeline) » dans la fenêtre de partage d'un album pour envoyer une notification in-app synchronisée signalant que l'album est disponible."
 }
