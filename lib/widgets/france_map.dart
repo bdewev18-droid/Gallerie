@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:latlong2/latlong.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../services/cloud_sync_service.dart';
 
 enum FranceZoneKind { region, department }
 
@@ -193,6 +194,26 @@ class FranceZoneStats {
 
 class FranceAssignmentsStorage {
   static const String _prefsKey = 'france_zone_assignments_v1';
+  static const String metaParentId = '__france_meta__';
+  static const String metaRecordId = '__france__assignments';
+
+  static bool isMetaRecord(CustomAlbumRecord ca) {
+    return ca.parentId == metaParentId || ca.id == metaRecordId || ca.id.startsWith('__france__');
+  }
+
+  static Map<String, List<String>> parseFromCustomAlbums(List<CustomAlbumRecord> records) {
+    for (final ca in records.reversed) {
+      if (ca.id == metaRecordId || ca.parentId == metaParentId) {
+        if (ca.isDeleted) return {};
+        try {
+          return decode(ca.name);
+        } catch (_) {
+          return {};
+        }
+      }
+    }
+    return {};
+  }
 
   static Map<String, List<String>> decode(String raw) {
     if (raw.isEmpty) return {};
@@ -232,11 +253,50 @@ class FranceAssignmentsStorage {
     }
   }
 
-  static Future<void> save(Map<String, List<String>> assignments) async {
+  static Future<void> save(Map<String, List<String>> assignments, {bool pushCloud = true}) async {
+    final encoded = encode(assignments);
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_prefsKey, encode(assignments));
+      await prefs.setString(_prefsKey, encoded);
     } catch (_) {}
+    if (pushCloud) {
+      try {
+        await CloudSyncService.createCustomAlbum(
+          id: metaRecordId,
+          name: encoded,
+          parentId: metaParentId,
+          isFolder: false,
+          isDeleted: false,
+        );
+      } catch (_) {}
+    }
+  }
+
+  static Future<Map<String, List<String>>> syncFromCloud(List<CustomAlbumRecord> records) async {
+    final local = await load();
+    final cloud = parseFromCustomAlbums(records);
+    if (cloud.isEmpty && local.isNotEmpty) {
+      await save(local, pushCloud: true);
+      return local;
+    }
+    if (local.isEmpty && cloud.isNotEmpty) {
+      await save(cloud, pushCloud: false);
+      return cloud;
+    }
+    final merged = <String, List<String>>{
+      for (final e in cloud.entries) e.key: List<String>.from(e.value),
+    };
+    bool needsCloudPush = false;
+    for (final entry in local.entries) {
+      final existing = merged[entry.key] ?? <String>[];
+      final union = <String>{...existing, ...entry.value}.toList();
+      if (union.length > existing.length) {
+        merged[entry.key] = union;
+        needsCloudPush = true;
+      }
+    }
+    await save(merged, pushCloud: needsCloudPush);
+    return merged;
   }
 }
 

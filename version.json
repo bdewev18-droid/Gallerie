@@ -1,6 +1,6 @@
 {
-  "version": "1.0.46",
-  "buildNumber": 47,
+  "version": "1.0.47",
+  "buildNumber": 48,
   "apkUrl": "https://github.com/bdewev18-droid/Gallerie/releases/latest/download/app-release.apk",
-  "releaseNotes": "v1.0.46 : Nouvelle page d'accueil en grille 2×2 (Photos, Vidéos, Album du moment, Mes photos) libérant la barre de navigation (4 onglets) ; notifications automatiquement marquées lues à la visualisation (HP, cloche ou ouverture de l'album) avec action « Marquer comme non lu » ; correction de la conservation de l'auteur (Emeline, Chloé, Benjamin) lors du déplacement/archivage des albums."
+  "releaseNotes": "v1.0.47 : Synchronisation Supabase Cloud (avec migration automatique) des Merveilles du monde, Récits de voyage et Régions/Départements de France ; onglet « Flux » renommé et placé en 1re position ; découpage Régions / Départements de France intégré automatiquement au zoom sur la carte des pays (sans bouton supplémentaire)."
 }

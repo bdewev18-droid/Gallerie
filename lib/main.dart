@@ -23,14 +23,15 @@ import 'widgets/photo_editor_screen.dart';
 import 'widgets/photos_by_person_tab.dart';
 import 'widgets/recent_albums_feed.dart';
 import 'widgets/share_dialog.dart';
+import 'widgets/travel_journal.dart';
 import 'widgets/upload_queue_banner.dart';
 import 'widgets/viewer_home_screen.dart';
 import 'widgets/viewer_management_screen.dart';
 import 'widgets/world_map_tab.dart';
 import 'widgets/world_wonders.dart';
 
-const int appBuildNumber = 47;
-const String appVersionLabel = "1.0.46";
+const int appBuildNumber = 48;
+const String appVersionLabel = "1.0.47";
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -1201,6 +1202,12 @@ class _HomeScreenState extends State<HomeScreen> {
         _albumOrderById = AlbumOrderService.parseFromCustomAlbums(delta.customAlbums);
         _adminNotifications = NotificationService.parseFromCustomAlbums(delta.customAlbums);
         _editsByPhotoId = PhotoEditService.parseFromCustomAlbums(delta.customAlbums);
+        final syncedWonders = await WondersStorage.syncFromCloud(delta.customAlbums);
+        await TravelJournalStorage.syncFromCloud(delta.customAlbums);
+        await FranceAssignmentsStorage.syncFromCloud(delta.customAlbums);
+        if (mounted) {
+          _wonderStates = syncedWonders;
+        }
       }
 
       // 1. Appliquer les nouveaux dossiers & albums (ainsi que déplacements, suppressions, pays, couvertures, notes, corbeille et voyage actif)
@@ -1208,7 +1215,10 @@ class _HomeScreenState extends State<HomeScreen> {
         if (ShareService.isShareMetaRecord(ca) ||
             AlbumOrderService.isOrderMetaRecord(ca) ||
             NotificationService.isNotifMetaRecord(ca) ||
-            PhotoEditService.isEditMetaRecord(ca)) {
+            PhotoEditService.isEditMetaRecord(ca) ||
+            WondersStorage.isMetaRecord(ca) ||
+            TravelJournalStorage.isMetaRecord(ca) ||
+            FranceAssignmentsStorage.isMetaRecord(ca)) {
           continue;
         }
         if (ca.parentId == _kPurgeMetaParentId || ca.id.startsWith('__purged__')) {
@@ -3099,7 +3109,7 @@ class _HomeScreenState extends State<HomeScreen> {
                           ),
                           onPressed: () => setState(() {
                             _mediaMode = 0;
-                            _currentIndex = 3; // Flux Nouveautés
+                            _currentIndex = 0; // Flux
                             _showPreHome = false;
                           }),
                           child: const Text(
@@ -3551,12 +3561,19 @@ class _HomeScreenState extends State<HomeScreen> {
                 _buildDesktopNavItem(
                   index: 0,
                   activeIndex: activeNavIndex,
+                  icon: Icons.dynamic_feed_outlined,
+                  selectedIcon: Icons.dynamic_feed_rounded,
+                  label: "Flux",
+                ),
+                _buildDesktopNavItem(
+                  index: 1,
+                  activeIndex: activeNavIndex,
                   icon: Icons.explore_outlined,
                   selectedIcon: Icons.explore_rounded,
                   label: "La carte",
                 ),
                 _buildDesktopNavItem(
-                  index: 1,
+                  index: 2,
                   activeIndex: activeNavIndex,
                   icon: Icons.backpack_outlined,
                   selectedIcon: Icons.backpack_rounded,
@@ -3564,19 +3581,12 @@ class _HomeScreenState extends State<HomeScreen> {
                   badge: "${_countPhotosInTree(yearsTree: false, videosOnly: isVideos)}",
                 ),
                 _buildDesktopNavItem(
-                  index: 2,
+                  index: 3,
                   activeIndex: activeNavIndex,
                   icon: Icons.event_note_outlined,
                   selectedIcon: Icons.event_note_rounded,
                   label: "Années",
                   badge: "${_countPhotosInTree(yearsTree: true, videosOnly: isVideos)}",
-                ),
-                _buildDesktopNavItem(
-                  index: 3,
-                  activeIndex: activeNavIndex,
-                  icon: Icons.dynamic_feed_outlined,
-                  selectedIcon: Icons.dynamic_feed_rounded,
-                  label: "Nouveautés",
                 ),
                 const Spacer(),
                 Container(
@@ -3599,10 +3609,10 @@ class _HomeScreenState extends State<HomeScreen> {
             child: IndexedStack(
               index: _currentIndex.clamp(0, 3),
               children: [
+                _buildSearchTab(),
                 _buildWorldMapTab(videosOnly: isVideos),
                 _buildAlbumsTab(),
                 _buildPhotoYearsTab(),
-                _buildSearchTab(),
               ],
             ),
           ),
@@ -3713,10 +3723,10 @@ class _HomeScreenState extends State<HomeScreen> {
       body: IndexedStack(
         index: _currentIndex.clamp(0, 3),
         children: [
+          _buildSearchTab(),
           _buildWorldMapTab(videosOnly: isVideos),
           _buildAlbumsTab(),
           _buildPhotoYearsTab(),
-          _buildSearchTab(),
         ],
       ),
       bottomNavigationBar: NavigationBar(
@@ -3725,6 +3735,11 @@ class _HomeScreenState extends State<HomeScreen> {
         backgroundColor: const Color(0xFFFFFFFF),
         indicatorColor: const Color(0xFFF97316).withValues(alpha: 0.2),
         destinations: const [
+          NavigationDestination(
+            icon: Icon(Icons.dynamic_feed_outlined),
+            selectedIcon: Icon(Icons.dynamic_feed_rounded, color: Color(0xFFF97316)),
+            label: "Flux",
+          ),
           NavigationDestination(
             icon: Icon(Icons.explore_outlined),
             selectedIcon: Icon(Icons.explore_rounded, color: Color(0xFFF97316)),
@@ -3739,11 +3754,6 @@ class _HomeScreenState extends State<HomeScreen> {
             icon: Icon(Icons.event_note_outlined),
             selectedIcon: Icon(Icons.event_note_rounded, color: Color(0xFFF97316)),
             label: "Années",
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.dynamic_feed_outlined),
-            selectedIcon: Icon(Icons.dynamic_feed_rounded, color: Color(0xFFF97316)),
-            label: "Nouveautés",
           ),
         ],
       ),

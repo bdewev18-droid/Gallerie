@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../services/cloud_sync_service.dart';
 
 class TravelJournalEntry {
   final String id;
@@ -87,28 +88,90 @@ class JournalAlbumRef {
 
 class TravelJournalStorage {
   static const String _prefsKey = 'travel_journal_entries_v1';
+  static const String metaParentId = '__journal_meta__';
+  static const String metaRecordId = '__journal__entries';
+
+  static bool isMetaRecord(CustomAlbumRecord ca) {
+    return ca.parentId == metaParentId || ca.id == metaRecordId || ca.id.startsWith('__journal__');
+  }
+
+  static List<TravelJournalEntry> decodeList(String raw) {
+    if (raw.isEmpty) return [];
+    final list = jsonDecode(raw) as List<dynamic>;
+    return list
+        .map((e) => TravelJournalEntry.fromJson(e as Map<String, dynamic>))
+        .toList()
+      ..sort((a, b) => b.createdAtMs.compareTo(a.createdAtMs));
+  }
+
+  static List<TravelJournalEntry> parseFromCustomAlbums(List<CustomAlbumRecord> records) {
+    for (final ca in records.reversed) {
+      if (ca.id == metaRecordId || ca.parentId == metaParentId) {
+        if (ca.isDeleted) return [];
+        try {
+          return decodeList(ca.name);
+        } catch (_) {
+          return [];
+        }
+      }
+    }
+    return [];
+  }
 
   static Future<List<TravelJournalEntry>> load() async {
     try {
       final prefs = await SharedPreferences.getInstance();
       final raw = prefs.getString(_prefsKey);
       if (raw == null || raw.isEmpty) return [];
-      final list = jsonDecode(raw) as List<dynamic>;
-      return list
-          .map((e) => TravelJournalEntry.fromJson(e as Map<String, dynamic>))
-          .toList()
-        ..sort((a, b) => b.createdAtMs.compareTo(a.createdAtMs));
+      return decodeList(raw);
     } catch (_) {
       return [];
     }
   }
 
-  static Future<void> save(List<TravelJournalEntry> entries) async {
+  static Future<void> save(List<TravelJournalEntry> entries, {bool pushCloud = true}) async {
+    final encoded = jsonEncode(entries.map((e) => e.toJson()).toList());
     try {
       final prefs = await SharedPreferences.getInstance();
-      final encoded = jsonEncode(entries.map((e) => e.toJson()).toList());
       await prefs.setString(_prefsKey, encoded);
     } catch (_) {}
+    if (pushCloud) {
+      try {
+        await CloudSyncService.createCustomAlbum(
+          id: metaRecordId,
+          name: encoded,
+          parentId: metaParentId,
+          isFolder: false,
+          isDeleted: false,
+        );
+      } catch (_) {}
+    }
+  }
+
+  static Future<List<TravelJournalEntry>> syncFromCloud(List<CustomAlbumRecord> records) async {
+    final local = await load();
+    final cloud = parseFromCustomAlbums(records);
+
+    if (cloud.isEmpty && local.isNotEmpty) {
+      await save(local, pushCloud: true);
+      return local;
+    }
+    if (local.isEmpty && cloud.isNotEmpty) {
+      await save(cloud, pushCloud: false);
+      return cloud;
+    }
+
+    final byId = <String, TravelJournalEntry>{for (final e in cloud) e.id: e};
+    bool needsCloudPush = false;
+    for (final e in local) {
+      if (!byId.containsKey(e.id)) {
+        byId[e.id] = e;
+        needsCloudPush = true;
+      }
+    }
+    final merged = byId.values.toList()..sort((a, b) => b.createdAtMs.compareTo(a.createdAtMs));
+    await save(merged, pushCloud: needsCloudPush);
+    return merged;
   }
 }
 

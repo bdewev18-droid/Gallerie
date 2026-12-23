@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../services/cloud_sync_service.dart';
 
 enum WonderCategory { modern, ancient, nature }
 
@@ -599,27 +600,113 @@ const List<WorldWonder> kWorldWonders = [
 
 class WondersStorage {
   static const String _prefsKey = 'wonders_assignments_v1';
+  static const String metaParentId = '__wonders_meta__';
+  static const String metaRecordId = '__wonders__state';
+
+  static bool isMetaRecord(CustomAlbumRecord ca) {
+    return ca.parentId == metaParentId || ca.id == metaRecordId || ca.id.startsWith('__wonders__');
+  }
+
+  static Map<String, WonderUserState> decodeMap(String raw) {
+    if (raw.isEmpty) return {};
+    final decoded = jsonDecode(raw) as Map<String, dynamic>;
+    return decoded.map(
+      (k, v) => MapEntry(k, WonderUserState.fromJson(v as Map<String, dynamic>)),
+    );
+  }
+
+  static String encodeMap(Map<String, WonderUserState> states) {
+    return jsonEncode(states.map((k, v) => MapEntry(k, v.toJson())));
+  }
+
+  static Map<String, WonderUserState> parseFromCustomAlbums(List<CustomAlbumRecord> records) {
+    for (final ca in records.reversed) {
+      if (ca.id == metaRecordId || ca.parentId == metaParentId) {
+        if (ca.isDeleted) return {};
+        try {
+          return decodeMap(ca.name);
+        } catch (_) {
+          return {};
+        }
+      }
+    }
+    return {};
+  }
 
   static Future<Map<String, WonderUserState>> load() async {
     try {
       final prefs = await SharedPreferences.getInstance();
       final raw = prefs.getString(_prefsKey);
       if (raw == null || raw.isEmpty) return {};
-      final decoded = jsonDecode(raw) as Map<String, dynamic>;
-      return decoded.map(
-        (k, v) => MapEntry(k, WonderUserState.fromJson(v as Map<String, dynamic>)),
-      );
+      return decodeMap(raw);
     } catch (_) {
       return {};
     }
   }
 
-  static Future<void> save(Map<String, WonderUserState> states) async {
+  static Future<void> save(Map<String, WonderUserState> states, {bool pushCloud = true}) async {
+    final encoded = encodeMap(states);
     try {
       final prefs = await SharedPreferences.getInstance();
-      final encoded = jsonEncode(states.map((k, v) => MapEntry(k, v.toJson())));
       await prefs.setString(_prefsKey, encoded);
     } catch (_) {}
+    if (pushCloud) {
+      try {
+        await CloudSyncService.createCustomAlbum(
+          id: metaRecordId,
+          name: encoded,
+          parentId: metaParentId,
+          isFolder: false,
+          isDeleted: false,
+        );
+      } catch (_) {}
+    }
+  }
+
+  /// Synchronise l'état des merveilles entre le cache local et Supabase Cloud
+  /// sans écraser les assignations locales créées avant la sync cloud.
+  static Future<Map<String, WonderUserState>> syncFromCloud(List<CustomAlbumRecord> records) async {
+    final local = await load();
+    final cloud = parseFromCustomAlbums(records);
+
+    if (cloud.isEmpty && local.isNotEmpty) {
+      // Migration automatique local -> cloud
+      await save(local, pushCloud: true);
+      return local;
+    }
+    if (local.isEmpty && cloud.isNotEmpty) {
+      await save(cloud, pushCloud: false);
+      return cloud;
+    }
+
+    // Fusion non destructive (union des photos assignées + conservation des champs définis)
+    final merged = Map<String, WonderUserState>.from(cloud);
+    bool needsCloudPush = false;
+    for (final entry in local.entries) {
+      final c = merged[entry.key];
+      final l = entry.value;
+      if (c == null) {
+        merged[entry.key] = l;
+        needsCloudPush = true;
+      } else {
+        final unionIds = <int>{...c.assignedPhotoIds, ...l.assignedPhotoIds}.toList();
+        if (unionIds.length > c.assignedPhotoIds.length ||
+            (l.manualVisited && !c.manualVisited) ||
+            (l.assignedAlbumId != null && c.assignedAlbumId == null && !c.albumUnlinked) ||
+            (l.coverPhotoId != null && c.coverPhotoId == null)) {
+          merged[entry.key] = c.copyWith(
+            manualVisited: c.manualVisited || l.manualVisited,
+            assignedAlbumId: c.assignedAlbumId ?? (c.albumUnlinked ? null : l.assignedAlbumId),
+            assignedPhotoIds: unionIds,
+            coverPhotoId: c.coverPhotoId ?? l.coverPhotoId,
+          );
+          needsCloudPush = true;
+        }
+      }
+    }
+
+    await save(merged, pushCloud: needsCloudPush);
+    return merged;
   }
 }
 

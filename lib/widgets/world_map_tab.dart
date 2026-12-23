@@ -324,7 +324,8 @@ class _WorldMapTabState extends State<WorldMapTab> {
   List<_CountryGeoShape>? _shapes;
   final MapController _mapController = MapController();
   double _currentZoom = 2.2;
-  String _wonderFilter = 'none'; // 'none', 'france', 'all', 'modern', 'ancient', 'visited'
+  LatLng _currentCenter = const LatLng(22.0, 12.0);
+  String _wonderFilter = 'none'; // 'none', 'all', 'modern', 'nature', 'ancient', 'visited'
   Map<String, WonderUserState> _wonderStates = {};
   List<TravelJournalEntry> _journalEntries = [];
   List<FranceZoneGeo>? _franceRegions;
@@ -337,8 +338,13 @@ class _WorldMapTabState extends State<WorldMapTab> {
   bool _isSatellite = true;
   final bool _showRoutes = false;
 
-  bool get _isFranceMode => _wonderFilter == 'france';
-  bool get _isWondersMode => _wonderFilter != 'none' && _wonderFilter != 'france';
+  bool get _isWondersMode => _wonderFilter != 'none';
+  bool get _isViewportOverFrance =>
+      _currentCenter.latitude >= 41.0 &&
+      _currentCenter.latitude <= 51.6 &&
+      _currentCenter.longitude >= -5.6 &&
+      _currentCenter.longitude <= 10.2;
+  bool get _isFranceMode => !_isWondersMode && _currentZoom >= 5.2 && _isViewportOverFrance;
   bool get _isFranceDepartmentLevel => _currentZoom >= 6.8 || _selectedFranceRegionCode != null;
 
   @override
@@ -347,6 +353,7 @@ class _WorldMapTabState extends State<WorldMapTab> {
     _loadGeoJson();
     _loadWonderStates();
     _loadJournalEntries();
+    _loadFranceData();
   }
 
   Future<void> _loadFranceData() async {
@@ -373,14 +380,15 @@ class _WorldMapTabState extends State<WorldMapTab> {
 
   void _enterFranceMode() {
     _loadFranceData();
+    const franceCenter = LatLng(46.6, 2.5);
     setState(() {
-      _wonderFilter = 'france';
+      _wonderFilter = 'none';
       _selectedFranceRegionCode = null;
+      _showListMode = false;
+      _currentCenter = franceCenter;
+      _currentZoom = 5.6;
     });
-    if (!_showListMode) {
-      _mapController.move(const LatLng(46.6, 2.5), 5.6);
-      setState(() => _currentZoom = 5.6);
-    }
+    _mapController.move(franceCenter, 5.6);
   }
 
   ({List<FranceZoneStats> regions, List<FranceZoneStats> departments}) _evaluateFranceZones() {
@@ -908,7 +916,7 @@ class _WorldMapTabState extends State<WorldMapTab> {
   }
 
   void _handleMapTapLatLng(LatLng point, Map<String, CountryVisitStats> visitedByIso) {
-    if (_isFranceMode) {
+    if (_isFranceMode && _franceRegions != null && _franceDepartments != null) {
       final evaluated = _evaluateFranceZones();
       if (_isFranceDepartmentLevel) {
         final orderedDepts = _selectedFranceRegionCode == null
@@ -931,7 +939,7 @@ class _WorldMapTabState extends State<WorldMapTab> {
           }
         }
       }
-      return;
+      // Si l'utilisateur clique sur un pays voisin (Italie, Espagne, Suisse...), on continue normalement
     }
 
     final shapes = _shapes;
@@ -1227,7 +1235,6 @@ class _WorldMapTabState extends State<WorldMapTab> {
                 child: Row(
                   children: [
                     ('none', '🌍 Carte Pays'),
-                    ('france', '🇫🇷 France (Régions / Dépts)'),
                     ('all', '🏛️ Merveilles (${allWonders.length})'),
                     ('modern', '✨ Nouvelles (7)'),
                     ('nature', '🌿 Nature (7)'),
@@ -1237,21 +1244,15 @@ class _WorldMapTabState extends State<WorldMapTab> {
                     final key = item.$1;
                     final label = item.$2;
                     final selected = _wonderFilter == key;
-                    final chipColor = key == 'france'
-                        ? const Color(0xFF0284C7)
-                        : key == 'nature'
-                            ? const Color(0xFF059669)
-                            : (key == 'none' ? const Color(0xFFF97316) : const Color(0xFFD97706));
+                    final chipColor = key == 'nature'
+                        ? const Color(0xFF059669)
+                        : (key == 'none' ? const Color(0xFFF97316) : const Color(0xFFD97706));
                     return Padding(
                       padding: const EdgeInsets.only(right: 6),
                       child: ChoiceChip(
                         label: Text(label),
                         selected: selected,
                         onSelected: (_) {
-                          if (key == 'france') {
-                            _enterFranceMode();
-                            return;
-                          }
                           setState(() {
                             _wonderFilter = key;
                             _selectedFranceRegionCode = null;
@@ -1800,10 +1801,17 @@ class _WorldMapTabState extends State<WorldMapTab> {
       });
 
     final visitedPolygons = isFranceMode
-        ? _buildFrancePolygons(
-            isFranceDeptLevel ? franceEvaluated!.departments : franceEvaluated!.regions,
-            isDeptLevel: isFranceDeptLevel,
-          )
+        ? [
+            ..._buildVisitedPolygons(
+              shapes.where((s) => s.iso3 != 'FRA').toList(),
+              visitedByIso,
+              _highlightedIso,
+            ),
+            ..._buildFrancePolygons(
+              isFranceDeptLevel ? franceEvaluated!.departments : franceEvaluated!.regions,
+              isDeptLevel: isFranceDeptLevel,
+            ),
+          ]
         : _buildVisitedPolygons(shapes, visitedByIso, _highlightedIso);
     final routeLines = (!isFranceMode && _showRoutes && (widget.geoPhotos.length >= 2 || _currentZoom >= 4.0))
         ? _buildRoutePolylines(
@@ -1876,8 +1884,24 @@ class _WorldMapTabState extends State<WorldMapTab> {
                     flags: InteractiveFlag.all & ~InteractiveFlag.rotate,
                   ),
                   onPositionChanged: (pos, hasGesture) {
-                    if ((pos.zoom - _currentZoom).abs() > 0.12) {
-                      setState(() => _currentZoom = pos.zoom);
+                    final nextZoom = pos.zoom;
+                    final nextCenter = pos.center;
+                    final zoomChanged = (nextZoom - _currentZoom).abs() > 0.12;
+                    final wasOverFrance = _isViewportOverFrance;
+                    final isNowOverFrance = nextCenter.latitude >= 41.0 &&
+                        nextCenter.latitude <= 51.6 &&
+                        nextCenter.longitude >= -5.6 &&
+                        nextCenter.longitude <= 10.2;
+                    if (zoomChanged || wasOverFrance != isNowOverFrance) {
+                      setState(() {
+                        _currentZoom = nextZoom;
+                        _currentCenter = nextCenter;
+                        if (nextZoom < 5.2 || !isNowOverFrance) {
+                          _selectedFranceRegionCode = null;
+                        }
+                      });
+                    } else {
+                      _currentCenter = nextCenter;
                     }
                   },
                   onTap: (_, latLng) => _handleMapTapLatLng(latLng, visitedByIso),
