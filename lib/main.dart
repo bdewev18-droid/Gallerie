@@ -12,6 +12,7 @@ import 'services/cloud_sync_service.dart';
 import 'services/notification_service.dart';
 import 'services/photo_edit_service.dart';
 import 'services/share_service.dart';
+import 'services/trip_planner_service.dart';
 import 'services/upload_queue_service.dart';
 import 'services/xmp_sidecar_service.dart';
 import 'widgets/album_hero_banner.dart';
@@ -24,14 +25,15 @@ import 'widgets/photos_by_person_tab.dart';
 import 'widgets/recent_albums_feed.dart';
 import 'widgets/share_dialog.dart';
 import 'widgets/travel_journal.dart';
+import 'widgets/trip_planner_screen.dart';
 import 'widgets/upload_queue_banner.dart';
 import 'widgets/viewer_home_screen.dart';
 import 'widgets/viewer_management_screen.dart';
 import 'widgets/world_map_tab.dart';
 import 'widgets/world_wonders.dart';
 
-const int appBuildNumber = 51;
-const String appVersionLabel = "1.0.50";
+const int appBuildNumber = 52;
+const String appVersionLabel = "1.0.51";
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -428,6 +430,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Map<String, WonderUserState> _wonderStates = {};
   Map<String, List<String>> _franceAlbumAssignments = {};
   Map<String, List<int>> _francePhotoAssignments = {};
+  List<TripPlan> _tripPlans = [];
 
   static const String _kPhotosWrapperId = '6cda9b888a514233bc7edbe3753a3c4a';
   static const String _kYearsRootId = '11335cb33a134da79410f393dc77c9b2';
@@ -482,6 +485,7 @@ class _HomeScreenState extends State<HomeScreen> {
     });
     _loadCatalog();
     _loadWonderStates();
+    _loadTripPlans();
     _checkLaunchUpdate();
     UploadQueueService.instance.addOnRecordUploadedListener(_onBackgroundRecordUploaded);
   }
@@ -536,6 +540,31 @@ class _HomeScreenState extends State<HomeScreen> {
     final loaded = await WondersStorage.load();
     if (!mounted) return;
     setState(() => _wonderStates = loaded);
+  }
+
+  Future<void> _loadTripPlans() async {
+    final loaded = await TripPlannerStorage.load();
+    if (!mounted) return;
+    setState(() => _tripPlans = loaded);
+  }
+
+  Future<void> _openTripPlannerScreen({
+    TripSection initialSection = TripSection.yAller,
+  }) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => TripPlannerScreen(
+          initialPlans: _tripPlans,
+          initialSection: initialSection,
+          currentUserName: _auth.shortLabel,
+          onPlansChanged: (updated) {
+            if (!mounted) return;
+            setState(() => _tripPlans = updated);
+          },
+        ),
+      ),
+    );
+    await _loadTripPlans();
   }
 
   List<WorldWonder> _getAssignedWondersForPhoto(int photoId) {
@@ -1534,10 +1563,12 @@ class _HomeScreenState extends State<HomeScreen> {
         _editsByPhotoId = PhotoEditService.parseFromCustomAlbums(delta.customAlbums);
         final syncedWonders = await WondersStorage.syncFromCloud(delta.customAlbums);
         await TravelJournalStorage.syncFromCloud(delta.customAlbums);
+        final syncedTripPlans = await TripPlannerStorage.syncFromCloud(delta.customAlbums);
         final syncedFranceAlbums = await FranceAssignmentsStorage.syncFromCloud(delta.customAlbums);
         final syncedFrancePhotos = await FrancePhotoAssignmentsStorage.syncFromCloud(delta.customAlbums);
         if (mounted) {
           _wonderStates = syncedWonders;
+          _tripPlans = syncedTripPlans;
           _franceAlbumAssignments = syncedFranceAlbums;
           _francePhotoAssignments = syncedFrancePhotos;
         }
@@ -1551,6 +1582,7 @@ class _HomeScreenState extends State<HomeScreen> {
             PhotoEditService.isEditMetaRecord(ca) ||
             WondersStorage.isMetaRecord(ca) ||
             TravelJournalStorage.isMetaRecord(ca) ||
+            TripPlannerStorage.isMetaRecord(ca) ||
             FranceAssignmentsStorage.isMetaRecord(ca) ||
             FrancePhotoAssignmentsStorage.isMetaRecord(ca)) {
           continue;
@@ -3712,6 +3744,26 @@ class _HomeScreenState extends State<HomeScreen> {
                     ],
                   ),
 
+                  // SECTION PRÉPARATION DU PROCHAIN VOYAGE (Carnet de voyage)
+                  const SizedBox(height: 18),
+                  const Row(
+                    children: [
+                      Icon(Icons.luggage_rounded, size: 15, color: Color(0xFF0D9488)),
+                      SizedBox(width: 5),
+                      Text(
+                        'CARNET · PROCHAIN VOYAGE',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 1.0,
+                          color: Color(0xFF0F766E),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  _buildPreHomeTripPlannerCard(),
+
                   // SECTION ADMIN BENJAMIN : Photos à ranger (étoilées hors Thématiques)
                   if (_isBenjaminAdmin) ...[
                     const SizedBox(height: 18),
@@ -3943,6 +3995,229 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
           body: _buildPhotosByPersonTab(videosOnly: false),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPreHomeTripPlannerCard() {
+    final activePlan = _tripPlans.isNotEmpty ? _tripPlans.first : null;
+    final accent = activePlan != null
+        ? Color(activePlan.accentColorHex)
+        : const Color(0xFF0D9488);
+    final countdown = activePlan?.countdownLabel();
+    final yAllerCount = activePlan?.itemsForSection(TripSection.yAller).length ?? 0;
+    final surPlaceCount = activePlan == null
+        ? 0
+        : activePlan.itemsForSection(TripSection.surPlace).length +
+            activePlan.days.length;
+    final retourCount = activePlan?.itemsForSection(TripSection.retour).length ?? 0;
+
+    return Material(
+      color: Colors.white,
+      elevation: 2,
+      shadowColor: accent.withValues(alpha: 0.18),
+      borderRadius: BorderRadius.circular(18),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(18),
+        onTap: () => _openTripPlannerScreen(),
+        child: Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: const Color(0xFF99F6E4)),
+            gradient: const LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [Color(0xFFFAF6EE), Color(0xFFF0FDFA)],
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 46,
+                    height: 46,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        colors: [
+                          accent,
+                          Color.lerp(accent, const Color(0xFF38BDF8), 0.35) ?? accent,
+                        ],
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                      ),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Text(
+                      activePlan?.emoji ?? '✈️',
+                      style: const TextStyle(fontSize: 22),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          activePlan != null
+                              ? activePlan.title
+                              : 'Préparer le prochain voyage',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 15.5,
+                            fontWeight: FontWeight.w800,
+                            color: Color(0xFF1E293B),
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          activePlan != null
+                              ? [
+                                  if (activePlan.destination.isNotEmpty)
+                                    activePlan.destination,
+                                  if (activePlan.days.isNotEmpty)
+                                    '${activePlan.days.length} jour${activePlan.days.length > 1 ? 's' : ''}',
+                                  '${activePlan.items.length} élément${activePlan.items.length > 1 ? 's' : ''}',
+                                ].join(' · ')
+                              : 'Notes, liens, captures, Word/Excel/Google/PDF & planning',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            color: Color(0xFF0F766E),
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (countdown != null) ...[
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFCCFBF1),
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(color: const Color(0xFF5EEAD4)),
+                      ),
+                      child: Text(
+                        countdown,
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w800,
+                          color: Color(0xFF0F766E),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                  const Icon(
+                    Icons.arrow_forward_ios_rounded,
+                    size: 15,
+                    color: Color(0xFF0F766E),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 11),
+              Row(
+                children: [
+                  Expanded(
+                    child: _buildPreHomeTripSectionPill(
+                      emoji: '✈️',
+                      label: 'Y aller',
+                      count: yAllerCount,
+                      color: const Color(0xFF0284C7),
+                      bgColor: const Color(0xFFE0F2FE),
+                      onTap: () => _openTripPlannerScreen(
+                        initialSection: TripSection.yAller,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: _buildPreHomeTripSectionPill(
+                      emoji: '🗺️',
+                      label: 'Sur place',
+                      count: surPlaceCount,
+                      color: const Color(0xFF0D9488),
+                      bgColor: const Color(0xFFCCFBF1),
+                      onTap: () => _openTripPlannerScreen(
+                        initialSection: TripSection.surPlace,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: _buildPreHomeTripSectionPill(
+                      emoji: '🏠',
+                      label: 'Retour',
+                      count: retourCount,
+                      color: const Color(0xFFD97706),
+                      bgColor: const Color(0xFFFEF3C7),
+                      onTap: () => _openTripPlannerScreen(
+                        initialSection: TripSection.retour,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPreHomeTripSectionPill({
+    required String emoji,
+    required String label,
+    required int count,
+    required Color color,
+    required Color bgColor,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+        decoration: BoxDecoration(
+          color: bgColor,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Text(emoji, style: const TextStyle(fontSize: 13)),
+            const SizedBox(width: 4),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w800,
+                  color: color,
+                ),
+              ),
+            ),
+            if (count > 0) ...[
+              const SizedBox(width: 4),
+              Text(
+                '($count)',
+                style: TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w700,
+                  color: color.withValues(alpha: 0.85),
+                ),
+              ),
+            ],
+          ],
         ),
       ),
     );

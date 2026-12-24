@@ -1,6 +1,6 @@
 {
-  "version": "1.0.50",
-  "buildNumber": 51,
+  "version": "1.0.51",
+  "buildNumber": 52,
   "apkUrl": "https://github.com/bdewev18-droid/Gallerie/releases/latest/download/app-release.apk",
-  "releaseNotes": "v1.0.50 : Bouton « Partager aux administrateurs (Benjamin, Chloé, Émeline) » dans la fenêtre de partage d'un album pour envoyer une notification in-app synchronisée signalant que l'album est disponible."
+  "releaseNotes": "v1.0.51 : Carnet de préparation du prochain voyage sur la page d'accueil (Y aller, Sur place avec planning jour par jour & thématiques, Retour) : notes nommées, liens, captures d'écran et fichiers Word/Excel/Google/PDF synchronisés."
 }
