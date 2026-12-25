@@ -486,7 +486,7 @@ class _AccessGateScreenState extends State<AccessGateScreen> {
                               }),
                               icon: const Icon(Icons.mail_lock_outlined, size: 19),
                               label: const Text(
-                                'Connexion Véronique & Berthin',
+                                'Connexion Véronique, Berthin & Daniel',
                                 style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
                               ),
                             ),
@@ -508,7 +508,7 @@ class _AccessGateScreenState extends State<AccessGateScreen> {
                                     const SizedBox(width: 8),
                                     const Expanded(
                                       child: Text(
-                                        'Accès Véronique & Berthin',
+                                        'Accès Véronique, Berthin & Daniel',
                                         style: TextStyle(
                                           fontSize: 13.5,
                                           fontWeight: FontWeight.w800,

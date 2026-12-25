@@ -280,6 +280,10 @@ class CloudSyncService {
       primaryEmail: 'berthingenot59@icould.com',
       aliasEmails: ['berthingenot59@icloud.com'],
     ),
+    AlternativeViewerAccount(
+      displayName: 'Daniel',
+      primaryEmail: 'daniel.borowczyk@orange.fr',
+    ),
   ];
 
   static AlternativeViewerAccount? matchAlternativeViewer(String email) {

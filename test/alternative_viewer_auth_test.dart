@@ -31,6 +31,10 @@ void main() {
       expect(berthin2, isNotNull);
       expect(berthin2!.displayName, 'Berthin');
 
+      final daniel = CloudSyncService.matchAlternativeViewer('Daniel.Borowczyk@orange.fr');
+      expect(daniel, isNotNull);
+      expect(daniel!.displayName, 'Daniel');
+
       expect(CloudSyncService.matchAlternativeViewer('inconnu@gmail.com'), isNull);
     });
 
@@ -118,12 +122,12 @@ void main() {
       );
 
       expect(find.text('Se connecter avec Google'), findsOneWidget);
-      expect(find.text('Connexion Véronique & Berthin'), findsOneWidget);
+      expect(find.text('Connexion Véronique, Berthin & Daniel'), findsOneWidget);
 
-      await tester.tap(find.text('Connexion Véronique & Berthin'));
+      await tester.tap(find.text('Connexion Véronique, Berthin & Daniel'));
       await tester.pumpAndSettle();
 
-      expect(find.text('Accès Véronique & Berthin'), findsOneWidget);
+      expect(find.text('Accès Véronique, Berthin & Daniel'), findsOneWidget);
       expect(find.text('Accéder à l\'espace privé'), findsOneWidget);
       expect(find.text('Votre adresse email'), findsOneWidget);
       expect(find.byIcon(Icons.alternate_email_rounded), findsNothing);
