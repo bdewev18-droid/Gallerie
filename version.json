@@ -1,0 +1,6 @@
+{
+  "version": "1.0.57",
+  "buildNumber": 58,
+  "apkUrl": "https://github.com/bdewev18-droid/Gallerie/releases/latest/download/app-release.apk",
+  "releaseNotes": "v1.0.57 : Accord au singulier (« Voir l'autre album lié à votre profil » / « Voir l'autre album ») lorsqu'un seul autre album est lié au profil."
+}
