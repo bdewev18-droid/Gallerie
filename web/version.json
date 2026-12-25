@@ -1,6 +1,6 @@
 {
-  "version": "1.0.55",
-  "buildNumber": 56,
+  "version": "1.0.56",
+  "buildNumber": 57,
   "apkUrl": "https://github.com/bdewev18-droid/Gallerie/releases/latest/download/app-release.apk",
-  "releaseNotes": "v1.0.55 : Ajout de Daniel (daniel.borowczyk@orange.fr) à la connexion alternative sans compte Google (Véronique, Berthin & Daniel)."
+  "releaseNotes": "v1.0.56 : Bouton retour et bandeau bien visibles en haut des albums partagés + carte en bas de chaque album pour voir les autres albums liés au profil."
 }

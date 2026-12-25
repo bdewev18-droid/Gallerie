@@ -32,8 +32,8 @@ import 'widgets/viewer_management_screen.dart';
 import 'widgets/world_map_tab.dart';
 import 'widgets/world_wonders.dart';
 
-const int appBuildNumber = 56;
-const String appVersionLabel = "1.0.55";
+const int appBuildNumber = 57;
+const String appVersionLabel = "1.0.56";
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -2186,6 +2186,11 @@ class _HomeScreenState extends State<HomeScreen> {
     final targetIds = node.isFolder ? _getAllDescendantAlbumIds(node.id) : {node.id};
     final albumPhotos = _allPhotos.where((p) => p.albums.any((aId) => targetIds.contains(aId))).toList();
     final cover = _getCoverPhotoForNode(node, isVideoMode: false) ?? _getCoverPhotoForNode(node, isVideoMode: true);
+    final email = _auth.email?.trim().toLowerCase() ?? '';
+    final otherSharedAlbumsCount = _shareState
+        .getSharedAlbumsForEmail(email)
+        .where((rec) => rec.targetId != node.id && _nodesById.containsKey(rec.targetId))
+        .length;
     Navigator.push(
       context,
       MaterialPageRoute(
@@ -2213,6 +2218,7 @@ class _HomeScreenState extends State<HomeScreen> {
           onShareAlbum: null,
           onSharePhoto: null,
           getEditForPhoto: (id) => _editsByPhotoId[id],
+          viewerOtherAlbumsCount: otherSharedAlbumsCount,
         ),
       ),
     );
@@ -7724,6 +7730,7 @@ class PhotoGridScreen extends StatefulWidget {
   final void Function(String? folderId, {required bool isYearsTree})? onNavigateToFolder;
   final Future<bool> Function(BuildContext context, List<PhotoItem> photos)? onAssignFranceZone;
   final Set<String> Function(int photoId)? getFranceZoneIdsForPhoto;
+  final int? viewerOtherAlbumsCount;
 
   const PhotoGridScreen({
     super.key,
@@ -7757,6 +7764,7 @@ class PhotoGridScreen extends StatefulWidget {
     this.onNavigateToFolder,
     this.onAssignFranceZone,
     this.getFranceZoneIdsForPhoto,
+    this.viewerOtherAlbumsCount,
   });
 
   @override
@@ -8011,11 +8019,187 @@ class _PhotoGridScreenState extends State<PhotoGridScreen> {
     );
   }
 
+  Widget _buildViewerBackBanner(BuildContext context) {
+    final otherCount = widget.viewerOtherAlbumsCount;
+    if (otherCount == null) return const SizedBox.shrink();
+    final otherLabel = otherCount > 0
+        ? '$otherCount autre${otherCount > 1 ? 's' : ''} album${otherCount > 1 ? 's' : ''}'
+        : 'Mon espace';
+    return Material(
+      color: const Color(0xFFFFF7ED),
+      child: InkWell(
+        onTap: () => Navigator.of(context).pop(),
+        child: Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          decoration: const BoxDecoration(
+            border: Border(
+              bottom: BorderSide(color: Color(0xFFFED7AA)),
+            ),
+          ),
+          child: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(5),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF97316),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: const Icon(Icons.arrow_back_rounded, size: 16, color: Colors.white),
+              ),
+              const SizedBox(width: 10),
+              const Expanded(
+                child: Text(
+                  'Retour à mes albums partagés',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: Color(0xFF9A3412),
+                  ),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(color: const Color(0xFFFDBA74)),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      otherLabel,
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFFEA580C),
+                      ),
+                    ),
+                    const SizedBox(width: 2),
+                    const Icon(Icons.chevron_right_rounded, size: 16, color: Color(0xFFEA580C)),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget? _buildViewerFooterCard(BuildContext context) {
+    final otherCount = widget.viewerOtherAlbumsCount;
+    if (otherCount == null) return null;
+    final hasOthers = otherCount > 0;
+    final title = hasOthers
+        ? 'Voir les $otherCount autre${otherCount > 1 ? 's' : ''} album${otherCount > 1 ? 's' : ''} lié${otherCount > 1 ? 's' : ''} à votre profil'
+        : 'Retour à votre espace privé';
+    final subtitle = hasOthers
+        ? 'Retrouvez tous les albums et photos partagés avec vous.'
+        : 'Accédez à l\'ensemble de vos partages depuis votre espace.';
+    final buttonLabel = hasOthers
+        ? 'Voir les $otherCount autre${otherCount > 1 ? 's' : ''} album${otherCount > 1 ? 's' : ''}'
+        : 'Retour à mon espace privé';
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 18, 16, 32),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 520),
+          child: Container(
+            padding: const EdgeInsets.all(18),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: const Color(0xFFFDBA74)),
+              boxShadow: [
+                BoxShadow(
+                  color: const Color(0xFFF97316).withValues(alpha: 0.08),
+                  blurRadius: 16,
+                  offset: const Offset(0, 6),
+                ),
+              ],
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFFF7ED),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: const Icon(Icons.collections_bookmark_rounded, size: 26, color: Color(0xFFF97316)),
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  title,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
+                    color: Color(0xFF1E293B),
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  subtitle,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(fontSize: 12.5, color: Color(0xFF64748B)),
+                ),
+                const SizedBox(height: 14),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: const Color(0xFFF97316),
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    ),
+                    onPressed: () => Navigator.of(context).pop(),
+                    icon: const Icon(Icons.arrow_back_rounded, size: 18),
+                    label: Text(
+                      buttonLabel,
+                      style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final isViewerAlbum = widget.viewerOtherAlbumsCount != null;
     return Scaffold(
       appBar: AppBar(
         backgroundColor: const Color(0xFFFFFFFF),
+        leading: isViewerAlbum
+            ? Padding(
+                padding: const EdgeInsets.all(8),
+                child: Material(
+                  color: const Color(0xFFFFF7ED),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    side: const BorderSide(color: Color(0xFFFDBA74)),
+                  ),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(12),
+                    onTap: () => Navigator.of(context).pop(),
+                    child: const Tooltip(
+                      message: 'Retour à mes albums partagés',
+                      child: Icon(Icons.arrow_back_rounded, color: Color(0xFFEA580C), size: 21),
+                    ),
+                  ),
+                ),
+              )
+            : null,
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -8131,7 +8315,10 @@ class _PhotoGridScreenState extends State<PhotoGridScreen> {
                 ],
               ),
             ),
-          _buildAlbumBreadcrumbBar(context),
+          if (widget.viewerOtherAlbumsCount != null)
+            _buildViewerBackBanner(context)
+          else
+            _buildAlbumBreadcrumbBar(context),
           Expanded(
             child: PhotoGridBody(
               photos: widget.photos,
@@ -8144,6 +8331,7 @@ class _PhotoGridScreenState extends State<PhotoGridScreen> {
                 videoCount: widget.photos.where((p) => p.isVideo).length,
                 badges: widget.heroBadges,
               ),
+              footerWidget: _buildViewerFooterCard(context),
               initialOrderConfig: widget.initialOrderConfig,
               onSaveAlbumOrder: widget.onSaveAlbumOrder,
               likesByPhotoId: widget.likesByPhotoId,
@@ -8187,6 +8375,7 @@ class PhotoGridBody extends StatefulWidget {
   final String gdriveUrl;
   final Widget? header;
   final Widget? heroBanner;
+  final Widget? footerWidget;
   final AlbumOrderConfig? initialOrderConfig;
   final Future<void> Function(AlbumOrderConfig config)? onSaveAlbumOrder;
   final Map<int, List<PhotoLikeRecord>>? likesByPhotoId;
@@ -8215,6 +8404,7 @@ class PhotoGridBody extends StatefulWidget {
     required this.gdriveUrl,
     this.header,
     this.heroBanner,
+    this.footerWidget,
     this.initialOrderConfig,
     this.onSaveAlbumOrder,
     this.likesByPhotoId,
@@ -8604,13 +8794,16 @@ class _PhotoGridBodyState extends State<PhotoGridBody> {
     final allPhotos = widget.photos;
     if (allPhotos.isEmpty) {
       return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.image_not_supported_outlined, size: 48, color: Color(0xFFCBD5E1)),
-            const SizedBox(height: 12),
-            const Text("Aucun média disponible", style: TextStyle(color: Color(0xFF94A3B8))),
-          ],
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.image_not_supported_outlined, size: 48, color: Color(0xFFCBD5E1)),
+              const SizedBox(height: 12),
+              const Text("Aucun média disponible", style: TextStyle(color: Color(0xFF94A3B8))),
+              if (widget.footerWidget != null) widget.footerWidget!,
+            ],
+          ),
         ),
       );
     }
@@ -9065,6 +9258,8 @@ class _PhotoGridBodyState extends State<PhotoGridBody> {
                         ),
                       ),
                     ),
+                    if (widget.footerWidget != null && !_isReorderMode)
+                      SliverToBoxAdapter(child: widget.footerWidget!),
                   ],
                 ),
               ),

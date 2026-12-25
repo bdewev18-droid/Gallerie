@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gallerie/main.dart' show PhotoGridScreen;
 import 'package:gallerie/services/cloud_sync_service.dart';
 import 'package:gallerie/services/share_service.dart';
 import 'package:gallerie/widgets/viewer_home_screen.dart';
@@ -148,6 +149,46 @@ void main() {
       await tester.tap(find.text('Accéder à l\'espace privé'));
       await tester.pumpAndSettle();
       expect(submittedEmail, 'jmv-genot@orange.fr');
+    });
+
+    testWidgets('PhotoGridScreen shows viewer back banner and footer for other shared albums', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => ElevatedButton(
+                onPressed: () {
+                  Navigator.of(ctx).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const PhotoGridScreen(
+                        title: 'Vacances Corse',
+                        albumId: 'alb_1',
+                        photos: [],
+                        nodesById: {},
+                        gdriveUrl: '',
+                        viewerOtherAlbumsCount: 3,
+                      ),
+                    ),
+                  );
+                },
+                child: const Text('Ouvrir album'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Ouvrir album'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Retour à mes albums partagés'), findsOneWidget);
+      expect(find.text('3 autres albums'), findsOneWidget);
+      expect(find.text('Voir les 3 autres albums liés à votre profil'), findsOneWidget);
+      expect(find.text('Voir les 3 autres albums'), findsOneWidget);
+
+      await tester.tap(find.text('Voir les 3 autres albums'));
+      await tester.pumpAndSettle();
+      expect(find.text('Ouvrir album'), findsOneWidget);
     });
   });
 }
