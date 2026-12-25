@@ -1,6 +1,6 @@
 {
-  "version": "1.0.53",
-  "buildNumber": 54,
+  "version": "1.0.54",
+  "buildNumber": 55,
   "apkUrl": "https://github.com/bdewev18-droid/Gallerie/releases/latest/download/app-release.apk",
-  "releaseNotes": "v1.0.53 : Connexion alternative sans compte Google pour Véronique & Berthin (saisie d'email masquée à 80 %, accès Viewer uniquement)."
+  "releaseNotes": "v1.0.54 : Champ email épuré pour la connexion Véronique & Berthin (champ vide avec placeholder uniquement, sans icône @ ni indice masqué)."
 }

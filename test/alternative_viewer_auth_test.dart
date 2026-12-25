@@ -125,6 +125,10 @@ void main() {
 
       expect(find.text('Accès Véronique & Berthin'), findsOneWidget);
       expect(find.text('Accéder à l\'espace privé'), findsOneWidget);
+      expect(find.text('Votre adresse email'), findsOneWidget);
+      expect(find.byIcon(Icons.alternate_email_rounded), findsNothing);
+      expect(find.textContaining('80%'), findsNothing);
+      expect(find.textContaining('j••••'), findsNothing);
 
       // Invalid email displays inline error
       await tester.enterText(find.byType(TextField), 'wrong@test.com');

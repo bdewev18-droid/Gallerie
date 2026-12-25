@@ -32,8 +32,8 @@ import 'widgets/viewer_management_screen.dart';
 import 'widgets/world_map_tab.dart';
 import 'widgets/world_wonders.dart';
 
-const int appBuildNumber = 54;
-const String appVersionLabel = "1.0.53";
+const int appBuildNumber = 55;
+const String appVersionLabel = "1.0.54";
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();

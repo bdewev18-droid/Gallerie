@@ -530,7 +530,7 @@ class _AccessGateScreenState extends State<AccessGateScreen> {
                                 ),
                                 const SizedBox(height: 6),
                                 const Text(
-                                  'Entrez votre adresse email pour accéder à votre espace privé (80% des lettres sont masquées).',
+                                  'Entrez votre adresse email pour accéder à votre espace privé.',
                                   style: TextStyle(fontSize: 11.5, color: Color(0xFF64748B), height: 1.35),
                                 ),
                                 const SizedBox(height: 12),
@@ -547,16 +547,16 @@ class _AccessGateScreenState extends State<AccessGateScreen> {
                                     }
                                   },
                                   decoration: InputDecoration(
-                                    labelText: 'Votre adresse email',
-                                    hintText: 'j••••g••••o••••e•••',
+                                    hintText: 'Votre adresse email',
+                                    hintStyle: const TextStyle(color: Color(0xFF94A3B8), fontSize: 13.5),
                                     filled: true,
                                     fillColor: Colors.white,
                                     isDense: true,
-                                    prefixIcon: const Icon(Icons.alternate_email_rounded, size: 18, color: Color(0xFF7C3AED)),
+                                    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
                                     suffixIcon: IconButton(
                                       tooltip: _emailCtrl.maskEnabled
-                                          ? 'Afficher l\'adresse en clair'
-                                          : 'Masquer à 80%',
+                                          ? 'Afficher la saisie'
+                                          : 'Masquer la saisie',
                                       icon: Icon(
                                         _emailCtrl.maskEnabled
                                             ? Icons.visibility_outlined
