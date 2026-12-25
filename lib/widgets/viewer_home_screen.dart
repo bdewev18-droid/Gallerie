@@ -281,11 +281,31 @@ class ViewerHomeScreen extends StatelessWidget {
   }
 }
 
-class AccessGateScreen extends StatelessWidget {
+class MaskedEmailTextEditingController extends TextEditingController {
+  bool maskEnabled;
+
+  MaskedEmailTextEditingController({
+    super.text,
+    this.maskEnabled = true,
+  });
+
+  @override
+  TextSpan buildTextSpan({
+    required BuildContext context,
+    TextStyle? style,
+    required bool withComposing,
+  }) {
+    final displayText = maskEnabled ? CloudSyncService.maskEmail80(text) : text;
+    return TextSpan(style: style, text: displayText);
+  }
+}
+
+class AccessGateScreen extends StatefulWidget {
   final AuthUserSession auth;
   final bool hasPendingShare;
   final bool isSyncing;
   final Future<void> Function() onSignIn;
+  final Future<String?> Function(String email)? onAlternativeSignIn;
   final Future<void> Function() onSignOut;
   final Future<void> Function() onRefresh;
 
@@ -295,22 +315,70 @@ class AccessGateScreen extends StatelessWidget {
     required this.hasPendingShare,
     required this.isSyncing,
     required this.onSignIn,
+    this.onAlternativeSignIn,
     required this.onSignOut,
     required this.onRefresh,
   });
 
   @override
+  State<AccessGateScreen> createState() => _AccessGateScreenState();
+}
+
+class _AccessGateScreenState extends State<AccessGateScreen> {
+  bool _showAlternativeForm = false;
+  bool _isSubmittingAlternative = false;
+  String? _alternativeError;
+  late final MaskedEmailTextEditingController _emailCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _emailCtrl = MaskedEmailTextEditingController(maskEnabled: true);
+  }
+
+  @override
+  void dispose() {
+    _emailCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submitAlternativeLogin() async {
+    if (widget.onAlternativeSignIn == null || _isSubmittingAlternative) return;
+    final raw = _emailCtrl.text.trim();
+    if (raw.isEmpty || !raw.contains('@')) {
+      setState(() => _alternativeError = 'Veuillez saisir votre adresse email complète.');
+      return;
+    }
+    setState(() {
+      _isSubmittingAlternative = true;
+      _alternativeError = null;
+    });
+    try {
+      final err = await widget.onAlternativeSignIn!(raw);
+      if (!mounted) return;
+      if (err != null) {
+        setState(() => _alternativeError = err);
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isSubmittingAlternative = false);
+      }
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final auth = widget.auth;
     final isSignedIn = auth.isSignedIn;
 
     return Scaffold(
       backgroundColor: const Color(0xFFFFFBF5),
       body: SafeArea(
         child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 440),
-            child: Padding(
-              padding: const EdgeInsets.all(24),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 440),
               child: Container(
                 padding: const EdgeInsets.all(24),
                 decoration: BoxDecoration(
@@ -349,16 +417,16 @@ class AccessGateScreen extends StatelessWidget {
                     Text(
                       isSignedIn
                           ? 'Accès en attente de validation'
-                          : (hasPendingShare ? 'Album / Photo partagé(e)' : 'Galerie privée Dewevre Familly'),
+                          : (widget.hasPendingShare ? 'Album / Photo partagé(e)' : 'Galerie privée Dewevre Familly'),
                       textAlign: TextAlign.center,
                       style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w800, color: Color(0xFF1E293B)),
                     ),
                     const SizedBox(height: 8),
                     if (!isSignedIn) ...[
                       Text(
-                        hasPendingShare
-                            ? 'Connectez-vous avec votre compte Google autorisé pour voir ce partage, aimer et télécharger les photos.'
-                            : 'Connectez-vous avec votre compte Google autorisé pour accéder à la galerie ou aux albums partagés avec vous.',
+                        widget.hasPendingShare
+                            ? 'Connectez-vous pour voir ce partage, aimer et télécharger les photos.'
+                            : 'Connectez-vous pour accéder à la galerie ou aux albums partagés avec vous.',
                         textAlign: TextAlign.center,
                         style: const TextStyle(fontSize: 13, color: Color(0xFF64748B), height: 1.4),
                       ),
@@ -371,7 +439,7 @@ class AccessGateScreen extends StatelessWidget {
                             padding: const EdgeInsets.symmetric(vertical: 14),
                             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                           ),
-                          onPressed: auth.status == AuthStatus.signingIn ? null : onSignIn,
+                          onPressed: auth.status == AuthStatus.signingIn ? null : widget.onSignIn,
                           icon: auth.status == AuthStatus.signingIn
                               ? const SizedBox(
                                   width: 18,
@@ -385,6 +453,170 @@ class AccessGateScreen extends StatelessWidget {
                           ),
                         ),
                       ),
+                      if (widget.onAlternativeSignIn != null) ...[
+                        const SizedBox(height: 16),
+                        const Row(
+                          children: [
+                            Expanded(child: Divider(color: Color(0xFFEBDDC6))),
+                            Padding(
+                              padding: EdgeInsets.symmetric(horizontal: 10),
+                              child: Text(
+                                'ou sans compte Google',
+                                style: TextStyle(fontSize: 11.5, color: Color(0xFF94A3B8), fontWeight: FontWeight.w600),
+                              ),
+                            ),
+                            Expanded(child: Divider(color: Color(0xFFEBDDC6))),
+                          ],
+                        ),
+                        const SizedBox(height: 14),
+                        if (!_showAlternativeForm)
+                          SizedBox(
+                            width: double.infinity,
+                            child: OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: const Color(0xFF7C3AED),
+                                backgroundColor: const Color(0xFFF5F3FF),
+                                side: const BorderSide(color: Color(0xFFDDD6FE)),
+                                padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 14),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                              ),
+                              onPressed: () => setState(() {
+                                _showAlternativeForm = true;
+                                _alternativeError = null;
+                              }),
+                              icon: const Icon(Icons.mail_lock_outlined, size: 19),
+                              label: const Text(
+                                'Connexion Véronique & Berthin',
+                                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+                              ),
+                            ),
+                          )
+                        else
+                          Container(
+                            padding: const EdgeInsets.all(14),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFFAF7FF),
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(color: const Color(0xFFDDD6FE)),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Row(
+                                  children: [
+                                    const Icon(Icons.mail_lock_rounded, size: 18, color: Color(0xFF7C3AED)),
+                                    const SizedBox(width: 8),
+                                    const Expanded(
+                                      child: Text(
+                                        'Accès Véronique & Berthin',
+                                        style: TextStyle(
+                                          fontSize: 13.5,
+                                          fontWeight: FontWeight.w800,
+                                          color: Color(0xFF4C1D95),
+                                        ),
+                                      ),
+                                    ),
+                                    IconButton(
+                                      tooltip: 'Fermer',
+                                      constraints: const BoxConstraints(),
+                                      padding: const EdgeInsets.all(4),
+                                      icon: const Icon(Icons.close_rounded, size: 18, color: Color(0xFF64748B)),
+                                      onPressed: () => setState(() {
+                                        _showAlternativeForm = false;
+                                        _alternativeError = null;
+                                      }),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 6),
+                                const Text(
+                                  'Entrez votre adresse email pour accéder à votre espace privé (80% des lettres sont masquées).',
+                                  style: TextStyle(fontSize: 11.5, color: Color(0xFF64748B), height: 1.35),
+                                ),
+                                const SizedBox(height: 12),
+                                TextField(
+                                  controller: _emailCtrl,
+                                  keyboardType: TextInputType.emailAddress,
+                                  autocorrect: false,
+                                  enableSuggestions: false,
+                                  textInputAction: TextInputAction.done,
+                                  onSubmitted: (_) => _submitAlternativeLogin(),
+                                  onChanged: (_) {
+                                    if (_alternativeError != null) {
+                                      setState(() => _alternativeError = null);
+                                    }
+                                  },
+                                  decoration: InputDecoration(
+                                    labelText: 'Votre adresse email',
+                                    hintText: 'j••••g••••o••••e•••',
+                                    filled: true,
+                                    fillColor: Colors.white,
+                                    isDense: true,
+                                    prefixIcon: const Icon(Icons.alternate_email_rounded, size: 18, color: Color(0xFF7C3AED)),
+                                    suffixIcon: IconButton(
+                                      tooltip: _emailCtrl.maskEnabled
+                                          ? 'Afficher l\'adresse en clair'
+                                          : 'Masquer à 80%',
+                                      icon: Icon(
+                                        _emailCtrl.maskEnabled
+                                            ? Icons.visibility_outlined
+                                            : Icons.visibility_off_outlined,
+                                        size: 18,
+                                        color: const Color(0xFF64748B),
+                                      ),
+                                      onPressed: () => setState(() {
+                                        _emailCtrl.maskEnabled = !_emailCtrl.maskEnabled;
+                                      }),
+                                    ),
+                                    border: OutlineInputBorder(
+                                      borderRadius: BorderRadius.circular(10),
+                                      borderSide: const BorderSide(color: Color(0xFFDDD6FE)),
+                                    ),
+                                    enabledBorder: OutlineInputBorder(
+                                      borderRadius: BorderRadius.circular(10),
+                                      borderSide: const BorderSide(color: Color(0xFFDDD6FE)),
+                                    ),
+                                    focusedBorder: OutlineInputBorder(
+                                      borderRadius: BorderRadius.circular(10),
+                                      borderSide: const BorderSide(color: Color(0xFF7C3AED), width: 1.5),
+                                    ),
+                                  ),
+                                ),
+                                if (_alternativeError != null) ...[
+                                  const SizedBox(height: 8),
+                                  Text(
+                                    _alternativeError!,
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: Color(0xFFDC2626),
+                                    ),
+                                  ),
+                                ],
+                                const SizedBox(height: 12),
+                                FilledButton.icon(
+                                  style: FilledButton.styleFrom(
+                                    backgroundColor: const Color(0xFF7C3AED),
+                                    padding: const EdgeInsets.symmetric(vertical: 12),
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                  ),
+                                  onPressed: _isSubmittingAlternative ? null : _submitAlternativeLogin,
+                                  icon: _isSubmittingAlternative
+                                      ? const SizedBox(
+                                          width: 16,
+                                          height: 16,
+                                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                                        )
+                                      : const Icon(Icons.arrow_forward_rounded, size: 18),
+                                  label: const Text(
+                                    'Accéder à l\'espace privé',
+                                    style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.bold),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
                     ] else ...[
                       Text(
                         'Votre compte (${auth.email ?? ''}) n\'est pas encore autorisé à accéder à cette galerie.',
@@ -434,8 +666,8 @@ class AccessGateScreen extends StatelessWidget {
                         children: [
                           Expanded(
                             child: OutlinedButton.icon(
-                              onPressed: isSyncing ? null : onRefresh,
-                              icon: isSyncing
+                              onPressed: widget.isSyncing ? null : widget.onRefresh,
+                              icon: widget.isSyncing
                                   ? const SizedBox(
                                       width: 14,
                                       height: 14,
@@ -449,7 +681,7 @@ class AccessGateScreen extends StatelessWidget {
                           Expanded(
                             child: FilledButton.icon(
                               style: FilledButton.styleFrom(backgroundColor: const Color(0xFF64748B)),
-                              onPressed: onSignOut,
+                              onPressed: widget.onSignOut,
                               icon: const Icon(Icons.logout_rounded, size: 17),
                               label: const Text('Changer de compte'),
                             ),

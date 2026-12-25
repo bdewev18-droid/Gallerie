@@ -32,8 +32,8 @@ import 'widgets/viewer_management_screen.dart';
 import 'widgets/world_map_tab.dart';
 import 'widgets/world_wonders.dart';
 
-const int appBuildNumber = 53;
-const String appVersionLabel = "1.0.52";
+const int appBuildNumber = 54;
+const String appVersionLabel = "1.0.53";
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -991,6 +991,24 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
       );
     }
+  }
+
+  Future<String?> _handleAlternativeViewerSignIn(String email) async {
+    final session = await CloudSyncService.signInAsAlternativeViewer(email);
+    if (session == null) {
+      return 'Adresse email non reconnue. Vérifiez votre saisie.';
+    }
+    if (!mounted) return null;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        backgroundColor: const Color(0xFF1E293B),
+        content: Text(
+          '✔ Bienvenue ${session.shortLabel} !',
+          style: const TextStyle(color: Colors.white, fontSize: 12.5),
+        ),
+      ),
+    );
+    return null;
   }
 
   Future<void> _handleSignOut() async {
@@ -2228,7 +2246,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Widget _buildViewerHomeScreen() {
     final email = _auth.email?.trim().toLowerCase() ?? '';
-    final viewer = _shareState.viewersByEmail[email];
+    final viewer = _shareState.findViewerForEmail(email);
     final sharedAlbumRecs = _shareState.getSharedAlbumsForEmail(email);
     final sharedPhotoRecs = _shareState.getSharedPhotosForEmail(email);
 
@@ -2329,6 +2347,7 @@ class _HomeScreenState extends State<HomeScreen> {
         hasPendingShare: _pendingShare != null,
         isSyncing: _isSyncingCloud,
         onSignIn: _handleGoogleSignIn,
+        onAlternativeSignIn: _handleAlternativeViewerSignIn,
         onSignOut: _handleSignOut,
         onRefresh: () => _syncWithCloud(silent: false),
       );

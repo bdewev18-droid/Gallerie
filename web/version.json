@@ -1,6 +1,6 @@
 {
-  "version": "1.0.52",
-  "buildNumber": 53,
+  "version": "1.0.53",
+  "buildNumber": 54,
   "apkUrl": "https://github.com/bdewev18-droid/Gallerie/releases/latest/download/app-release.apk",
-  "releaseNotes": "v1.0.52 : Bouton Partager bien visible sur mobile dans le Flux et sur la carte À la une de l'accueil, et meilleure mise en page mobile de la fenêtre de partage (WhatsApp / Copier le lien)."
+  "releaseNotes": "v1.0.53 : Connexion alternative sans compte Google pour Véronique & Berthin (saisie d'email masquée à 80 %, accès Viewer uniquement)."
 }

@@ -4,9 +4,32 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 enum AuthStatus { unknown, signedOut, signingIn, signedIn }
+
+class AlternativeViewerAccount {
+  final String displayName;
+  final String primaryEmail;
+  final List<String> aliasEmails;
+
+  const AlternativeViewerAccount({
+    required this.displayName,
+    required this.primaryEmail,
+    this.aliasEmails = const [],
+  });
+
+  List<String> get allEmails => [
+        primaryEmail.trim().toLowerCase(),
+        ...aliasEmails.map((e) => e.trim().toLowerCase()),
+      ];
+
+  bool matches(String email) {
+    final norm = email.trim().toLowerCase();
+    return norm.isNotEmpty && allEmails.contains(norm);
+  }
+}
 
 class AuthUserSession {
   final AuthStatus status;
@@ -14,6 +37,7 @@ class AuthUserSession {
   final String? email;
   final String? displayName;
   final String? avatarUrl;
+  final bool isAlternativeViewerAuth;
 
   const AuthUserSession({
     required this.status,
@@ -21,6 +45,7 @@ class AuthUserSession {
     this.email,
     this.displayName,
     this.avatarUrl,
+    this.isAlternativeViewerAuth = false,
   });
 
   bool get isSignedIn => status == AuthStatus.signedIn && (email?.isNotEmpty ?? false);
@@ -241,6 +266,41 @@ class CloudSyncService {
   static const String remoteCatalogUrl =
       'https://raw.githubusercontent.com/bdewev18-droid/Gallerie/main/assets/data/catalog.json';
 
+  static const String _kPrefAltViewerEmail = 'alt_viewer_session_email';
+  static const String _kPrefAltViewerName = 'alt_viewer_session_name';
+
+  /// Comptes autorisés pour la connexion alternative sans Google (jamais administrateurs)
+  static const List<AlternativeViewerAccount> alternativeViewerAccounts = [
+    AlternativeViewerAccount(
+      displayName: 'Véronique',
+      primaryEmail: 'jmv-genot@orange.fr',
+    ),
+    AlternativeViewerAccount(
+      displayName: 'Berthin',
+      primaryEmail: 'berthingenot59@icould.com',
+      aliasEmails: ['berthingenot59@icloud.com'],
+    ),
+  ];
+
+  static AlternativeViewerAccount? matchAlternativeViewer(String email) {
+    final norm = email.trim().toLowerCase();
+    if (norm.isEmpty) return null;
+    for (final acc in alternativeViewerAccounts) {
+      if (acc.matches(norm)) return acc;
+    }
+    return null;
+  }
+
+  /// Masque 80 % des caractères d'une saisie email (laisse 1 caractère sur 5 visible)
+  static String maskEmail80(String text) {
+    if (text.isEmpty) return '';
+    final buf = StringBuffer();
+    for (int i = 0; i < text.length; i++) {
+      buf.write(i % 5 == 0 ? text[i] : '•');
+    }
+    return buf.toString();
+  }
+
   static bool _initialized = false;
   static late final GoogleSignIn _googleSignIn;
   static final StreamController<AuthUserSession> _authController =
@@ -275,7 +335,12 @@ class CloudSyncService {
       Supabase.instance.client.auth.onAuthStateChange.listen((data) {
         _updateFromSupabaseSession(data.session);
       });
-      _updateFromSupabaseSession(Supabase.instance.client.auth.currentSession);
+      final currentSession = Supabase.instance.client.auth.currentSession;
+      if (currentSession != null) {
+        _updateFromSupabaseSession(currentSession);
+      } else {
+        await _restoreAlternativeViewerSession();
+      }
       _initialized = true;
     } catch (e) {
       debugPrint('CloudSyncService.initialize error: $e');
@@ -283,10 +348,76 @@ class CloudSyncService {
     }
   }
 
+  static Future<void> _restoreAlternativeViewerSession() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final savedEmail = prefs.getString(_kPrefAltViewerEmail)?.trim().toLowerCase();
+      if (savedEmail == null || savedEmail.isEmpty) {
+        _currentAuth = AuthUserSession.signedOut;
+        _authController.add(_currentAuth);
+        return;
+      }
+      final account = matchAlternativeViewer(savedEmail);
+      if (account == null) {
+        await prefs.remove(_kPrefAltViewerEmail);
+        await prefs.remove(_kPrefAltViewerName);
+        _currentAuth = AuthUserSession.signedOut;
+        _authController.add(_currentAuth);
+        return;
+      }
+      final savedName = prefs.getString(_kPrefAltViewerName)?.trim();
+      _currentAuth = AuthUserSession(
+        status: AuthStatus.signedIn,
+        userId: 'alt_${account.primaryEmail}',
+        email: savedEmail,
+        displayName: (savedName != null && savedName.isNotEmpty) ? savedName : account.displayName,
+        isAlternativeViewerAuth: true,
+      );
+      _authController.add(_currentAuth);
+    } catch (e) {
+      debugPrint('restoreAlternativeViewerSession error: $e');
+    }
+  }
+
+  static Future<void> _clearAlternativeViewerPrefs() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_kPrefAltViewerEmail);
+      await prefs.remove(_kPrefAltViewerName);
+    } catch (_) {}
+  }
+
+  /// Connexion alternative sans compte Google (Véronique & Berthin uniquement — jamais admin)
+  static Future<AuthUserSession?> signInAsAlternativeViewer(String rawEmail) async {
+    final norm = rawEmail.trim().toLowerCase();
+    final account = matchAlternativeViewer(norm);
+    if (account == null) {
+      return null;
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_kPrefAltViewerEmail, norm);
+      await prefs.setString(_kPrefAltViewerName, account.displayName);
+    } catch (_) {}
+    _currentAuth = AuthUserSession(
+      status: AuthStatus.signedIn,
+      userId: 'alt_${account.primaryEmail}',
+      email: norm,
+      displayName: account.displayName,
+      isAlternativeViewerAuth: true,
+    );
+    _authController.add(_currentAuth);
+    return _currentAuth;
+  }
+
   static void _updateFromSupabaseSession(Session? session) {
     if (session == null) {
+      if (_currentAuth.isAlternativeViewerAuth) {
+        return;
+      }
       _currentAuth = AuthUserSession.signedOut;
     } else {
+      _clearAlternativeViewerPrefs();
       final user = session.user;
       final meta = user.userMetadata ?? {};
       final fullName = (meta['full_name'] ?? meta['name'])?.toString();
@@ -364,8 +495,9 @@ class CloudSyncService {
     }
   }
 
-  /// Déconnexion Google & Supabase
+  /// Déconnexion Google, Supabase & session alternative
   static Future<void> signOut() async {
+    await _clearAlternativeViewerPrefs();
     try {
       if (_initialized) {
         await Supabase.instance.client.auth.signOut();

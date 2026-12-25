@@ -245,15 +245,43 @@ class ShareState {
   ShareRecord? getShareForPhoto(int photoId) =>
       sharesById[ShareRecord.makeId(ShareTargetType.photo, '$photoId')];
 
+  List<String> _equivalentEmails(String email) {
+    final norm = email.trim().toLowerCase();
+    if (norm.isEmpty) return const [];
+    final alt = CloudSyncService.matchAlternativeViewer(norm);
+    if (alt == null) return [norm];
+    final set = <String>{norm, ...alt.allEmails};
+    return set.toList();
+  }
+
+  ViewerProfile? findViewerForEmail(String email) {
+    for (final candidate in _equivalentEmails(email)) {
+      final v = viewersByEmail[candidate];
+      if (v != null) return v;
+    }
+    return null;
+  }
+
   UserAccessRole resolveRole(AuthUserSession auth) {
     final email = auth.email?.trim().toLowerCase() ?? '';
     if (!auth.isSignedIn || email.isEmpty) {
       // Bootstrap: if no admin has been configured yet, allow signed-out pre-home so admin can sign in
       return UserAccessRole.signedOut;
     }
+    // Connexion alternative (Véronique / Berthin) : JAMAIS administrateur
+    if (auth.isAlternativeViewerAuth) {
+      final alt = CloudSyncService.matchAlternativeViewer(email);
+      if (alt == null) return UserAccessRole.unauthorized;
+      final viewer = findViewerForEmail(email);
+      if (viewer != null && !viewer.validated) {
+        return UserAccessRole.unauthorized;
+      }
+      return UserAccessRole.viewer;
+    }
     if (!hasAdmins) {
       // Bootstrap mode: first signed-in user is treated as Admin until admin list is configured
-      if (viewersByEmail.containsKey(email) && viewersByEmail[email]!.validated) {
+      final viewer = findViewerForEmail(email);
+      if (viewer != null && viewer.validated) {
         return UserAccessRole.viewer;
       }
       return UserAccessRole.admin;
@@ -261,52 +289,75 @@ class ShareState {
     if (adminsByEmail.containsKey(email)) {
       return UserAccessRole.admin;
     }
-    final viewer = viewersByEmail[email];
+    final viewer = findViewerForEmail(email);
     if (viewer != null && viewer.validated) {
       return UserAccessRole.viewer;
     }
     return UserAccessRole.unauthorized;
   }
 
-  bool _shareMatchesViewer(ShareRecord share, ViewerProfile viewer) {
-    if (!viewer.validated) return false;
-    final email = viewer.normalizedEmail;
-    if (share.viewerEmails.contains(email)) return true;
-    for (final gid in share.groupIds) {
-      if (viewer.groupIds.contains(gid)) return true;
+  bool _shareMatchesEmail(ShareRecord share, String rawEmail) {
+    final emails = _equivalentEmails(rawEmail);
+    if (emails.isEmpty) return false;
+    final viewer = findViewerForEmail(rawEmail);
+    if (viewer != null && !viewer.validated) return false;
+    for (final e in emails) {
+      if (share.viewerEmails.contains(e)) return true;
+    }
+    if (viewer != null) {
+      for (final gid in share.groupIds) {
+        if (viewer.groupIds.contains(gid)) return true;
+      }
     }
     return false;
   }
 
+  bool _shareMatchesViewer(ShareRecord share, ViewerProfile viewer) {
+    if (!viewer.validated) return false;
+    return _shareMatchesEmail(share, viewer.normalizedEmail);
+  }
+
   List<ShareRecord> getSharedAlbumsForEmail(String email) {
-    final viewer = viewersByEmail[email.trim().toLowerCase()];
-    if (viewer == null || !viewer.validated) return const [];
+    final viewer = findViewerForEmail(email);
+    if (viewer != null && !viewer.validated) return const [];
+    if (viewer == null && CloudSyncService.matchAlternativeViewer(email) == null) {
+      return const [];
+    }
     return activeShares
-        .where((s) => s.targetType == ShareTargetType.album && _shareMatchesViewer(s, viewer))
+        .where((s) => s.targetType == ShareTargetType.album && _shareMatchesEmail(s, email))
         .toList();
   }
 
   List<ShareRecord> getSharedPhotosForEmail(String email) {
-    final viewer = viewersByEmail[email.trim().toLowerCase()];
-    if (viewer == null || !viewer.validated) return const [];
+    final viewer = findViewerForEmail(email);
+    if (viewer != null && !viewer.validated) return const [];
+    if (viewer == null && CloudSyncService.matchAlternativeViewer(email) == null) {
+      return const [];
+    }
     return activeShares
-        .where((s) => s.targetType == ShareTargetType.photo && _shareMatchesViewer(s, viewer))
+        .where((s) => s.targetType == ShareTargetType.photo && _shareMatchesEmail(s, email))
         .toList();
   }
 
   bool canViewerAccessAlbum(String email, String albumId) {
     final share = getShareForAlbum(albumId);
     if (share == null || !share.hasRecipients) return false;
-    final viewer = viewersByEmail[email.trim().toLowerCase()];
-    if (viewer == null) return false;
-    return _shareMatchesViewer(share, viewer);
+    final viewer = findViewerForEmail(email);
+    if (viewer != null && !viewer.validated) return false;
+    if (viewer == null && CloudSyncService.matchAlternativeViewer(email) == null) {
+      return false;
+    }
+    return _shareMatchesEmail(share, email);
   }
 
   bool canViewerAccessPhoto(String email, int photoId, {List<String> photoAlbumIds = const []}) {
-    final viewer = viewersByEmail[email.trim().toLowerCase()];
-    if (viewer == null || !viewer.validated) return false;
+    final viewer = findViewerForEmail(email);
+    if (viewer != null && !viewer.validated) return false;
+    if (viewer == null && CloudSyncService.matchAlternativeViewer(email) == null) {
+      return false;
+    }
     final directShare = getShareForPhoto(photoId);
-    if (directShare != null && _shareMatchesViewer(directShare, viewer)) {
+    if (directShare != null && _shareMatchesEmail(directShare, email)) {
       return true;
     }
     for (final aid in photoAlbumIds) {
