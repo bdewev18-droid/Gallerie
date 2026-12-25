@@ -32,8 +32,8 @@ import 'widgets/viewer_management_screen.dart';
 import 'widgets/world_map_tab.dart';
 import 'widgets/world_wonders.dart';
 
-const int appBuildNumber = 57;
-const String appVersionLabel = "1.0.56";
+const int appBuildNumber = 58;
+const String appVersionLabel = "1.0.57";
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -8092,15 +8092,19 @@ class _PhotoGridScreenState extends State<PhotoGridScreen> {
     final otherCount = widget.viewerOtherAlbumsCount;
     if (otherCount == null) return null;
     final hasOthers = otherCount > 0;
-    final title = hasOthers
-        ? 'Voir les $otherCount autre${otherCount > 1 ? 's' : ''} album${otherCount > 1 ? 's' : ''} lié${otherCount > 1 ? 's' : ''} à votre profil'
-        : 'Retour à votre espace privé';
+    final title = otherCount == 1
+        ? 'Voir l\'autre album lié à votre profil'
+        : hasOthers
+            ? 'Voir les $otherCount autres albums liés à votre profil'
+            : 'Retour à votre espace privé';
     final subtitle = hasOthers
         ? 'Retrouvez tous les albums et photos partagés avec vous.'
         : 'Accédez à l\'ensemble de vos partages depuis votre espace.';
-    final buttonLabel = hasOthers
-        ? 'Voir les $otherCount autre${otherCount > 1 ? 's' : ''} album${otherCount > 1 ? 's' : ''}'
-        : 'Retour à mon espace privé';
+    final buttonLabel = otherCount == 1
+        ? 'Voir l\'autre album'
+        : hasOthers
+            ? 'Voir les $otherCount autres albums'
+            : 'Retour à mon espace privé';
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 18, 16, 32),

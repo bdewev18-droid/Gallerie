@@ -190,5 +190,24 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Ouvrir album'), findsOneWidget);
     });
+
+    testWidgets('PhotoGridScreen uses singular wording when 1 other album is linked', (tester) async {
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: PhotoGridScreen(
+            title: 'Noël 2026',
+            albumId: 'alb_2',
+            photos: [],
+            nodesById: {},
+            gdriveUrl: '',
+            viewerOtherAlbumsCount: 1,
+          ),
+        ),
+      );
+
+      expect(find.text('1 autre album'), findsOneWidget);
+      expect(find.text('Voir l\'autre album lié à votre profil'), findsOneWidget);
+      expect(find.text('Voir l\'autre album'), findsOneWidget);
+    });
   });
 }
