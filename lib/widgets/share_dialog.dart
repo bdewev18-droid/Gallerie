@@ -538,12 +538,15 @@ class _ShareDialogState extends State<ShareDialog> {
                       style: ElevatedButton.styleFrom(
                         backgroundColor: const Color(0xFF25D366),
                         foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                       ),
                       onPressed: _isSaving ? null : _handleWhatsApp,
-                      icon: const Icon(Icons.chat_rounded, size: 18),
-                      label: const Text('WhatsApp', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                      icon: const Icon(Icons.chat_rounded, size: 17),
+                      label: const FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text('WhatsApp', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                      ),
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -552,14 +555,17 @@ class _ShareDialogState extends State<ShareDialog> {
                       style: OutlinedButton.styleFrom(
                         foregroundColor: _copied ? const Color(0xFF10B981) : const Color(0xFF0EA5E9),
                         side: BorderSide(color: _copied ? const Color(0xFF10B981) : const Color(0xFF0EA5E9)),
-                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                       ),
                       onPressed: _isSaving ? null : _handleCopyLink,
-                      icon: Icon(_copied ? Icons.check_rounded : Icons.link_rounded, size: 18),
-                      label: Text(
-                        _copied ? 'Lien copié !' : 'Copier le lien',
-                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                      icon: Icon(_copied ? Icons.check_rounded : Icons.link_rounded, size: 17),
+                      label: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          _copied ? 'Lien copié !' : 'Copier le lien',
+                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                        ),
                       ),
                     ),
                   ),

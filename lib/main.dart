@@ -32,8 +32,8 @@ import 'widgets/viewer_management_screen.dart';
 import 'widgets/world_map_tab.dart';
 import 'widgets/world_wonders.dart';
 
-const int appBuildNumber = 52;
-const String appVersionLabel = "1.0.51";
+const int appBuildNumber = 53;
+const String appVersionLabel = "1.0.52";
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -3599,6 +3599,39 @@ class _HomeScreenState extends State<HomeScreen> {
                                       fontSize: 10.5,
                                       fontWeight: FontWeight.w800,
                                       letterSpacing: 0.5,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              Positioned(
+                                top: 10,
+                                right: 10,
+                                child: Material(
+                                  color: Colors.black.withValues(alpha: 0.45),
+                                  borderRadius: BorderRadius.circular(20),
+                                  child: InkWell(
+                                    borderRadius: BorderRadius.circular(20),
+                                    onTap: () {
+                                      final node = _nodesById[latestAlbum.albumId];
+                                      if (node != null) _openShareDialogForAlbum(node);
+                                    },
+                                    child: const Padding(
+                                      padding: EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(Icons.share_rounded, color: Colors.white, size: 15),
+                                          SizedBox(width: 5),
+                                          Text(
+                                            'Partager',
+                                            style: TextStyle(
+                                              color: Colors.white,
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
                                     ),
                                   ),
                                 ),

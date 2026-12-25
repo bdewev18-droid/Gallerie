@@ -64,5 +64,48 @@ void main() {
       await tester.pumpAndSettle();
       expect(unhiddenId, 'alb_old_rename');
     });
+
+    testWidgets('shows visible Partager button on mobile width and triggers onShareAlbum', (tester) async {
+      String? sharedId;
+      String? openedId;
+
+      tester.view.physicalSize = const Size(360, 740);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: RecentAlbumsFeed(
+              items: [
+                RecentAlbumFeedItem(
+                  albumId: 'alb_mobile',
+                  title: 'Vacances Corse',
+                  isFolder: false,
+                  mediaCount: 25,
+                  createdByName: 'Benjamin',
+                  createdAt: DateTime.now().toUtc(),
+                ),
+              ],
+              onOpenAlbum: (id) => openedId = id,
+              onShareAlbum: (id) => sharedId = id,
+              onHideAlbum: (_) {},
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('Partager'), findsOneWidget);
+      expect(find.text('Ouvrir'), findsOneWidget);
+
+      await tester.tap(find.text('Partager'));
+      await tester.pumpAndSettle();
+      expect(sharedId, 'alb_mobile');
+
+      await tester.tap(find.text('Ouvrir'));
+      await tester.pumpAndSettle();
+      expect(openedId, 'alb_mobile');
+    });
   });
 }

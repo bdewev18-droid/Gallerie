@@ -307,6 +307,8 @@ class _RecentAlbumsFeedState extends State<RecentAlbumsFeed> {
                                               item.createdByName?.isNotEmpty == true
                                                   ? item.createdByName!
                                                   : 'Galerie Familiale',
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
                                               style: const TextStyle(
                                                 fontSize: 13,
                                                 fontWeight: FontWeight.w700,
@@ -317,6 +319,8 @@ class _RecentAlbumsFeedState extends State<RecentAlbumsFeed> {
                                               item.createdAt != null
                                                   ? NotificationService.formatRelativeTime(item.createdAt!)
                                                   : '${item.mediaCount} souvenir(s)',
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
                                               style: const TextStyle(fontSize: 11, color: Color(0xFF64748B)),
                                             ),
                                           ],
@@ -340,14 +344,9 @@ class _RecentAlbumsFeedState extends State<RecentAlbumsFeed> {
                                             ),
                                           ),
                                         ),
-                                      if (widget.onShareAlbum != null)
-                                        IconButton(
-                                          tooltip: 'Partager cet album',
-                                          icon: const Icon(Icons.share_rounded, size: 19, color: Color(0xFF7C3AED)),
-                                          onPressed: () => widget.onShareAlbum!(item.albumId),
-                                        ),
                                       if (widget.onHideAlbum != null)
                                         IconButton(
+                                          visualDensity: VisualDensity.compact,
                                           tooltip: 'Masquer cette nouveauté pour tous',
                                           icon: const Icon(Icons.visibility_off_outlined, size: 19, color: Color(0xFF64748B)),
                                           onPressed: () => widget.onHideAlbum!(item.albumId),
@@ -445,7 +444,7 @@ class _RecentAlbumsFeedState extends State<RecentAlbumsFeed> {
                                 // Bandeau de miniatures secondaires (jusqu'à 4)
                                 if (item.previewThumbUrls.isNotEmpty)
                                   Padding(
-                                    padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+                                    padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
                                     child: Row(
                                       children: [
                                         for (int i = 0; i < item.previewThumbUrls.length && i < 4; i++) ...[
@@ -466,9 +465,54 @@ class _RecentAlbumsFeedState extends State<RecentAlbumsFeed> {
                                         ],
                                       ],
                                     ),
-                                  )
-                                else
-                                  const SizedBox(height: 6),
+                                  ),
+
+                                // Barre d'actions bien visible (Ouvrir + Partager le lien)
+                                Container(
+                                  decoration: const BoxDecoration(
+                                    border: Border(top: BorderSide(color: Color(0xFFF1E6D2))),
+                                  ),
+                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                  child: Row(
+                                    children: [
+                                      if (widget.onShareAlbum != null)
+                                        Expanded(
+                                          child: OutlinedButton.icon(
+                                            style: OutlinedButton.styleFrom(
+                                              foregroundColor: const Color(0xFF7C3AED),
+                                              backgroundColor: const Color(0xFFF5F3FF),
+                                              side: const BorderSide(color: Color(0xFFDDD6FE)),
+                                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                                            ),
+                                            onPressed: () => widget.onShareAlbum!(item.albumId),
+                                            icon: const Icon(Icons.share_rounded, size: 17),
+                                            label: const Text(
+                                              'Partager',
+                                              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                                            ),
+                                          ),
+                                        ),
+                                      if (widget.onShareAlbum != null) const SizedBox(width: 10),
+                                      Expanded(
+                                        child: FilledButton.tonalIcon(
+                                          style: FilledButton.styleFrom(
+                                            backgroundColor: const Color(0xFFFFF7ED),
+                                            foregroundColor: const Color(0xFFEA580C),
+                                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                                          ),
+                                          onPressed: () => widget.onOpenAlbum(item.albumId),
+                                          icon: const Icon(Icons.photo_library_outlined, size: 17),
+                                          label: const Text(
+                                            'Ouvrir',
+                                            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
                               ],
                             ),
                           ),
